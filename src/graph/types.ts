@@ -380,6 +380,8 @@ export interface HandoffConfig {
 export interface SetVariableConfig {
   readonly type: 'set-variable'
   readonly name: string
+  readonly outputMode?: OutputVariableMode
+  readonly updateVariable?: string
   readonly value: ValueBinding
   readonly path: string
   /** Unset keeps the historical behavior of preserving the resolved value's type. */

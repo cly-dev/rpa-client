@@ -425,7 +425,8 @@ function ConfigFields({
         const valueText = bindingTemplateText(config.value)
         return (
         <>
-          <label>变量名<input value={config.name} onChange={event => { onChange({ ...config, name: event.target.value }) }} placeholder="例如 order.currentId" /></label>
+          {config.outputMode !== 'update' && config.outputMode !== 'declare' ? <label>变量名<input value={config.name} onChange={event => { onChange({ ...config, name: event.target.value }) }} placeholder="例如 order.currentId" /></label> : null}
+          <OutputVariableMode graph={graph} mode={config.outputMode} target={config.updateVariable} onChange={(outputMode, updateVariable) => { onChange({ ...config, outputMode, updateVariable }) }} />
           <label>变量类型<select value={config.valueType ?? 'auto'} onChange={event => { const valueType = event.target.value; onChange({ ...config, valueType: valueType === 'auto' ? undefined : valueType as NonNullable<typeof config.valueType> }) }}><option value="auto">自动（保持原值类型）</option><option value="string">文本 string</option><option value="number">数字 number</option><option value="boolean">布尔 boolean</option><option value="object">对象 object</option><option value="array">数组 array</option></select></label>
           <VariableReferencePicker graph={graph} />
           <label>变量值<textarea rows={6} value={valueText} onChange={event => {

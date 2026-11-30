@@ -2,6 +2,7 @@ import { approvalOutputName } from '../graph/approval-outputs.ts'
 import { approvalReviewResult, approvalReviewFromPrompt, reviewOutputs } from '../graph/approval-review.ts'
 import type { ApprovalDecision, ApprovalPrompt, JsonValue, NodeOutputs, NodeRunStatus, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import { NODE_CATALOG } from '@graph/catalog.ts'
+import { setVariableTarget } from '@graph/output-saving.ts'
 
 const MAX_LOG_LENGTH = 4_800
 
@@ -31,7 +32,7 @@ function nodeSetup(node: WorkflowNode): string {
     case 'call-subflow': return `子流程：${config.workflowId || '未选择'}${config.workflowVersion === undefined ? '' : ` v${config.workflowVersion}`}`
     case 'approval': return `审批字段：${config.fields.length} 个；超时：${config.timeoutMinutes} 分钟`
     case 'handoff': return `Webhook 通知：${node.notifications?.enabled === false ? '未启用' : '已启用'}`
-    case 'set-variable': return `目标变量：${config.name || '未命名'}；取值路径：${config.path.trim() ? '已配置' : '无'}`
+    case 'set-variable': return `目标变量：${setVariableTarget(config) || '未选择'}；写入方式：${config.outputMode === 'update' ? '覆盖' : '设置'}；取值路径：${config.path.trim() ? '已配置' : '无'}`
     case 'agent': return `AI 配置：${config.llmId || '使用默认配置'}；提示词变量引用；结构化输出：${config.outputs?.length ?? 0} 个`
     case 'code': return `代码输入：${config.inputs?.length ?? 1} 个；声明输出：${config.outputs?.length ?? 1} 个`
     case 'extract': return `抽取方式：${config.mode ?? 'text'}；产出：${config.outputName}`

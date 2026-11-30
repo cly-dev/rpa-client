@@ -1510,10 +1510,19 @@ textarea { resize: vertical; }
 .code-contract-preview code { overflow-wrap: anywhere; color: #4338ca; }
 .code-example-hint { color: #64748b; font-size: 10px; }
 .code-example-hint code { color: #4338ca; }
-.code-output-table-heading, .code-dify-output { display: grid; grid-template-columns: minmax(75px,.9fr) minmax(65px,.7fr) minmax(110px,1.2fr) 22px; gap: 5px; align-items: center; }
-.code-output-table-heading { padding: 0 2px; color: #94a3b8; font-size: 10px; }
-.code-dify-output > input, .code-dify-output > select { min-width: 0; width: 100%; box-sizing: border-box; }
-.code-dify-output .code-output-target { grid-column: 1 / 4; }
+.code-dify-output { display: grid; grid-template-columns: minmax(0, 1fr) 88px 24px; grid-template-areas: 'name type remove' 'mode mode mode' 'target target target'; gap: 10px 8px; align-items: end; min-width: 0; padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fafbfe; }
+.code-dify-output > label { min-width: 0; }
+.code-dify-output input, .code-dify-output select { min-width: 0; max-width: 100%; width: 100%; box-sizing: border-box; text-overflow: ellipsis; }
+.code-dify-output .code-output-name { grid-area: name; }
+.code-dify-output .code-output-type { grid-area: type; }
+.code-dify-output .code-output-mode { grid-area: mode; }
+.code-dify-output .code-output-target { grid-area: target; }
+.code-dify-output .code-output-remove { grid-area: remove; align-self: end; min-height: 30px; }
+.code-output-return-key { display: block; overflow: hidden; min-width: 0; min-height: 32px; padding: 7px 8px; border: 1px solid #e2e8f0; border-radius: 6px; background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 400; white-space: nowrap; text-overflow: ellipsis; }
+.code-node-config, .code-dify-section, .code-dify-editor-section .code-editor { min-width: 0; }
+.code-contract-preview { min-width: 0; }
+.code-contract-preview code { min-width: 0; }
+.code-editor-tools > button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-dify-test { display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 9px; background: #f8fafc; }
 .code-dify-test summary { cursor: pointer; color: #475569; font-size: 11px; font-weight: 600; }
 .code-dify-test[open] { display: flex; }

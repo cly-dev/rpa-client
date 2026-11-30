@@ -5,6 +5,19 @@ import { createEdge, createNode } from '@graph/mutate.ts'
 import type { WorkflowGraph } from '@graph/types.ts'
 import { Properties } from './Properties.tsx'
 
+it('uses the shared overwrite selector for set-variable without asking for another variable name', () => {
+  const source = createNode('set-variable', { x: 0, y: 0 })
+  const setter = createNode('set-variable', { x: 200, y: 0 })
+  const target = { ...setter, config: { type: 'set-variable' as const, name: '', outputMode: 'update' as const, updateVariable: 'enabled', value: { kind: 'literal' as const, value: false }, path: '' } }
+  const graph: WorkflowGraph = { workflowId: 'set-variable-overwrite', name: '设置变量', version: 1, entryNodeId: source.id,
+    nodes: [{ ...source, config: { type: 'set-variable', name: 'enabled', value: { kind: 'literal', value: true }, path: '' } }, target], edges: [createEdge(source.id, 'default', setter.id)],
+  }
+  const html = renderToStaticMarkup(createElement(Properties, { graph, node: target, onChange: () => {}, onBatchSubflowVersion: async () => {}, batchSubflowBusy: false, onImport: () => {}, onRun: () => {}, onPick: () => {} }))
+  expect(html).toContain('要覆盖的变量')
+  expect(html).toContain('value="enabled" selected=""')
+  expect(html).not.toContain('<label>变量名<input')
+})
+
 it('shows an upstream output only as nodeName.variableName when the runtime variable has the same name', () => {
   const start = createNode('start', { x: 0, y: 0 })
   const extract = createNode('extract', { x: 100, y: 0 })

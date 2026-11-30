@@ -235,7 +235,7 @@ export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowG
         ? node.config.outputs?.filter(output => output.outputMode === 'declare').map(output => output.updateVariable ?? '') ?? []
         : node.config.type === 'agent'
           ? (node.config.outputs ?? []).filter(output => output.outputMode === 'declare').map(output => output.updateVariable ?? '')
-          : node.config.type === 'api-request' || node.config.type === 'api-listen' || node.config.type === 'extract' || node.config.type === 'transform' || node.config.type === 'image-recognition'
+          : node.config.type === 'api-request' || node.config.type === 'api-listen' || node.config.type === 'extract' || node.config.type === 'transform' || node.config.type === 'image-recognition' || node.config.type === 'set-variable'
             ? node.config.outputMode === 'declare' ? [node.config.updateVariable] : []
             : []
     if (declaredTargets.some(name => name === undefined || name.trim() === '')) issues.push(issue('declared-variable-empty', { nodeId: node.id }))

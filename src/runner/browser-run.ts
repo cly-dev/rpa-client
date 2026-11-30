@@ -8,6 +8,7 @@ import { asText, walkJsonPath, walkPath } from './bindings.ts'
 import { walkGraph, type RunHandlers, type RunState, type StepResult } from './walk.ts'
 import { assignVariable, initialContextValues, resolveBindingInContext, resolveExpression, resolveRequestBody, resolveRequestBodyPreview, runtimeInputValues, type WorkflowContext } from './context.ts'
 import { convertSetVariableValue } from './set-variable-type.ts'
+import { setVariableTarget } from '@graph/output-saving.ts'
 import { expandSubflows } from '@graph/expand-subflows.ts'
 import { notificationContentReferences } from '@graph/webhook-body-template.ts'
 import { usablePageUrl, workflowNeedsExistingPage } from './page-requirement.ts'
@@ -995,9 +996,11 @@ async function liveStep(
           throw new Error(`子流程必填输入「${config.requiredInput.name}」需要${type}类型的值`)
         }
       }
-      value = convertSetVariableValue(value, config.valueType, config.name)
-      assignVariable(context, config.name, value)
-      return { message: `已设置变量 ${config.name}`, logs: [`变量值概要：${config.name} = ${value === null ? 'null' : Array.isArray(value) ? `数组(${value.length}项)` : typeof value === 'object' ? `对象(${Object.keys(value).length}字段)` : typeof value === 'string' ? `文本(${value.length}字)` : typeof value}（具体值不记录）`] }
+      const target = setVariableTarget(config)
+      if (!target) throw new Error(config.outputMode === 'update' ? '覆盖已有变量时，请选择要覆盖的变量' : '请填写变量名')
+      value = convertSetVariableValue(value, config.valueType, target)
+      assignVariable(context, target, value)
+      return { message: `已${config.outputMode === 'update' ? '覆盖' : '设置'}变量 ${target}`, logs: [`变量值概要：${target} = ${value === null ? 'null' : Array.isArray(value) ? `数组(${value.length}项)` : typeof value === 'object' ? `对象(${Object.keys(value).length}字段)` : typeof value === 'string' ? `文本(${value.length}字)` : typeof value}（具体值不记录）`] }
     }
     if (config.type === 'transform') {
       const input = resolveBindingInContext(config.input, context)

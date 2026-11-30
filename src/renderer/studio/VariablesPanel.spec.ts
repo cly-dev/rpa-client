@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createNode } from '@graph/mutate.ts'
 import type { WorkflowGraph } from '@graph/types.ts'
-import { serializeAllVariables } from './VariablesPanel.tsx'
+import { groupNodeVariables, serializeAllVariables } from './VariablesPanel.tsx'
 
 describe('VariablesPanel clipboard export', () => {
   it('serializes inputs, variables, node outputs, and page environment', () => {
@@ -34,4 +34,32 @@ it('includes a declared approval result before execution and serializes its runt
   expect(JSON.parse(serializeAllVariables(graph)).variables).toHaveProperty('approvedReply', null)
   const result = { content: '<p>通过</p>', plainText: '通过', modified: true, comment: '' }
   expect(JSON.parse(serializeAllVariables(graph, { [approval.id]: { approvedReply: result } })).variables.approvedReply).toEqual(result)
+})
+
+function stateWriter(id: string, update = false) {
+  const node = createNode('code', { x: 0, y: 0 })
+  return { ...node, id, config: { type: 'code' as const, input: { kind: 'literal' as const, value: '' }, code: '', outputName: 'carModelState', outputs: [{name: update ? 'result' : 'carModelState', valueType: 'object' as const, outputMode: update ? 'update' as const : 'produce' as const, updateVariable: update ? 'carModelState' : ''}] } }
+}
+
+it('shows a shared target once using the current runtime value, despite skipped writers', () => {
+  const nodes = [stateWriter('prepare'), stateWriter('year', true), stateWriter('trim', true), stateWriter('engine', true)]
+  const latest = { lastId: 'model-id', stoppedAt: 'trim' }
+  const groups = groupNodeVariables(nodes, {prepare: {carModelState: {lastId:null}}, year: {result: {lastId:'year-id'}}}, {carModelState:latest})
+  expect(groups.flatMap(group => group.items)).toEqual([{path:'variables.carModelState', type:'object', value:latest}])
+  const pending = groupNodeVariables(nodes)
+  expect(pending.flatMap(group => group.items)).toHaveLength(1)
+})
+
+it('preserves runtime null and does not duplicate a globally declared variable', () => {
+  const nodes = [stateWriter('prepare'), stateWriter('year', true)]
+  expect(groupNodeVariables(nodes, {prepare:{carModelState:{lastId:1}}}, {carModelState:null})[0].items[0].value).toBeNull()
+  expect(groupNodeVariables(nodes, undefined, undefined, ['carModelState'])).toEqual([])
+})
+
+it('keeps available snapshots when a later writer has not run, and retains all export history', () => {
+  const nodes = [stateWriter('prepare'), stateWriter('year', true), stateWriter('trim', true)]
+  const outputs = {prepare:{carModelState:{lastId:null}}, year:{result:{lastId:'year-id'}}}
+  expect(groupNodeVariables(nodes, outputs)[0].items[0].value).toEqual({lastId:'year-id'})
+  const graph: WorkflowGraph = {workflowId:'history',name:'History',version:1,entryNodeId:'prepare',nodes,edges:[]}
+  expect(JSON.parse(serializeAllVariables(graph, outputs)).nodeOutputs).toHaveLength(2)
 })

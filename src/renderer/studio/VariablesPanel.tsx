@@ -23,16 +23,16 @@ export function VariablesPanel({ graph, subflows = [], outputs, inputs: runtimeI
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const globalVariables = graph.context?.variables ?? []
   const declared = graph.nodes.flatMap(nodeDeclaredVariables)
-  const globals = [...globalVariables.map(item => ({ ...item, value: runtimeVariables?.[item.name] })), ...declared.filter(item => !globalVariables.some(global => global.name === item.name)).map(item => ({ ...item, value: runtimeVariables?.[item.name] }))]
+  const globals = [...new Map([...globalVariables, ...declared].map(item => [item.name, { ...item, value: runtimeVariables?.[item.name] }])).values()]
   const inputs = graph.context?.inputs ?? []
-  const grouped = groupNodeVariables(graph.nodes, outputs)
+  const grouped = groupNodeVariables(graph.nodes, outputs, runtimeVariables, globals.map(item => item.name))
   const special = graph.nodes.filter(node => node.type === 'for-each').flatMap(node => [
     { path: `failureCount_${node.id}`, type: `${node.name} · 失败轮数` },
     { path: `successCount_${node.id}`, type: `${node.name} · 成功轮数` },
   ])
   const knownRuntimeNames = new Set([
     ...globals.map(item => item.name),
-    ...grouped.flatMap(group => group.items.map(item => item.path.split('.').at(-1) ?? '')),
+    ...graph.nodes.flatMap(node => nodeOutputDefinitions(node).map(item => item.variableName ?? item.name)),
     ...special.map(item => item.path),
     'successCount', 'failureCount', 'currentItem', 'currentIndex',
   ])
@@ -49,20 +49,32 @@ export function VariablesPanel({ graph, subflows = [], outputs, inputs: runtimeI
   return <aside className={`variables-panel${collapsed ? ' is-collapsed' : ''}`}>{collapsed ? <button type="button" className="variables-toggle variables-icon-button" aria-label="展开变量面板" onClick={() => { setCollapsed(false) }}>ƒx</button> : <><button type="button" className="variables-toggle" aria-label="收起变量面板" onClick={() => { setCollapsed(true) }}>‹</button><div className="variables-panel-heading"><h2>变量</h2><div className="variables-panel-actions"><span>{inputs.length + globals.length + grouped.reduce((count, group) => count + group.items.length, 0) + special.length + runtimeOnly.length + subflowItems.length}</span><button type="button" onClick={() => { void copyTextToClipboard(serializeAllVariables(graph, outputs, runtimeInputs, runtimeVariables, page)).then(() => { setCopyStatus('copied') }).catch(() => { setCopyStatus('failed') }) }}>{copyStatus === 'copied' ? '已复制' : copyStatus === 'failed' ? '复制失败' : '复制全部变量'}</button></div></div><p>点击变量查看完整值</p><VariableGroup title="流程输入" defaultOpen items={inputs.map(item => ({ path: `inputs.${item.name}`, type: item.type, value: runtimeInputs?.[item.name] }))} /><VariableGroup title="全局变量" defaultOpen items={globals.map(item => ({ path: `variables.${item.name}`, type: item.type, value: item.value }))} />{grouped.map(group => <VariableGroup key={group.type} title={`${group.title}变量`} items={group.items} />)}{subflowItems.length > 0 ? <VariableGroup title="子流程变量" items={subflowItems} /> : null}{runtimeOnly.length > 0 ? <VariableGroup title="运行时变量" items={runtimeOnly} /> : null}{special.length > 0 ? <VariableGroup title="循环计数" variant="special" items={special.map(item => ({ ...item, value: runtimeVariables?.[item.path] }))} /> : null}<VariableGroup title="页面环境" items={[{ path: 'page.url', type: 'string（只读）', value: page?.url }, { path: 'page.title', type: 'string（只读）', value: page?.title }]} /></>}</aside>
 }
 
-function groupNodeVariables(nodes: readonly WorkflowNode[], outputs?: Readonly<Record<string, NodeOutputs>>): { type: string; title: string; items: { path: string; type: string; value?: unknown }[] }[] {
-  const groups = new Map<string, { title: string; items: { path: string; type: string; value?: unknown }[] }>()
+export function groupNodeVariables(nodes: readonly WorkflowNode[], outputs?: Readonly<Record<string, NodeOutputs>>, runtimeVariables?: Readonly<Record<string, JsonValue>>, excludedNames: readonly string[] = []): { type: string; title: string; items: { path: string; type: string; value?: unknown }[] }[] {
+  type Item = { path: string; type: string; value?: unknown }
+  const groups = new Map<string, { title: string; items: Item[] }>()
+  const shared = new Map<string, Item>()
+  const excluded = new Set(excludedNames)
   for (const node of nodes) {
-    const type = node.type
-    const current = groups.get(type) ?? { title: NODE_CATALOG[type].title, items: [] }
-    current.items.push(...nodeOutputs(node, outputs))
-    groups.set(type, current)
+    const current = groups.get(node.type) ?? { title: NODE_CATALOG[node.type].title, items: [] }
+    for (const output of nodeOutputDefinitions(node)) {
+      const name = output.variableName
+      if (name && excluded.has(name)) continue
+      const hasRuntimeValue = !!name && runtimeVariables !== undefined && Object.prototype.hasOwnProperty.call(runtimeVariables, name)
+      const snapshot = outputs?.[node.id]?.[output.name]
+      const value = hasRuntimeValue ? runtimeVariables![name!] : snapshot
+      const existing = name ? shared.get(name) : undefined
+      if (existing) {
+        // An unexecuted writer must never erase an already available value.
+        if (hasRuntimeValue || snapshot !== undefined) existing.value = value
+        continue
+      }
+      const item: Item = { path: name ? `variables.${name}` : `nodes.${node.id}.${output.name}`, type: output.type, value }
+      current.items.push(item)
+      if (name) shared.set(name, item)
+    }
+    groups.set(node.type, current)
   }
   return [...groups.entries()].map(([type, group]) => ({ type, ...group })).filter(group => group.items.length > 0)
-}
-
-function nodeOutputs(node: WorkflowNode, outputs?: Readonly<Record<string, NodeOutputs>>): { path: string; type: string; value?: unknown }[] {
-  const configured = nodeOutputDefinitions(node)
-  return configured.map(item => ({ path: `nodes.${node.name}.${item.name}`, type: item.type, value: outputs?.[node.id]?.[item.name] }))
 }
 
 function VariableGroup({ title, items, defaultOpen = false, variant }: { title: string; items: { path: string; type: string; value?: unknown }[]; defaultOpen?: boolean; variant?: 'special' }): ReactNode {

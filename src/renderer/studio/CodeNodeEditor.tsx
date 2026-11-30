@@ -113,8 +113,31 @@ export function CodeNodeEditor({ graph, nodeId, subflowVariableNames, config, on
 
     <section className="code-dify-section">
       <div className="code-dify-heading"><div><strong>输出变量</strong><p>代码返回对象中的字段名，必须和这里声明的名称一致。</p></div><button type="button" onClick={addOutput}>＋添加输出</button></div>
-      <div className="code-output-table-heading"><span>变量名</span><span>类型</span><span>变量保存方式</span><span /></div>
-      {outputs.map((item, index) => <div className="code-output-row code-dify-output" key={`code-output-${index}`}>{item.outputMode !== 'update' ? <input aria-label="输出变量名" value={item.name} placeholder="例如 result" onChange={event => { updateOutput(index, { name: event.target.value, outputMode: item.outputMode ?? 'produce' }) }} /> : null}<select aria-label="输出变量类型" value={item.valueType ?? 'any'} onChange={event => { updateOutput(index, { valueType: event.target.value as NonNullable<typeof item.valueType> }) }}><option value="any">自动</option><option value="string">文本</option><option value="number">数字</option><option value="boolean">布尔值</option><option value="object">对象</option><option value="array">数组</option></select><select aria-label="输出变量保存方式" value={item.outputMode ?? 'produce'} onChange={event => { const outputMode = event.target.value as NonNullable<typeof item.outputMode>; updateOutput(index, { outputMode, updateVariable: outputMode === 'update' ? item.updateVariable ?? '' : undefined }) }}><option value="produce">产出变量</option><option value="declare">声明并持续更新</option><option value="update">覆盖已有变量</option></select><button type="button" aria-label="删除输出变量" onClick={() => { onChange({ ...config, outputs: outputs.filter((_, i) => i !== index) }) }}>×</button>{item.outputMode === 'update' && item.name ? <small className="properties-hint">代码返回字段：<code>{item.name}</code></small> : null}{item.outputMode === 'update' ? <select className="code-output-target" aria-label="选择覆盖变量" value={item.updateVariable ?? ''} onChange={event => { updateOutput(index, { updateVariable: event.target.value }) }}><option value="">选择要覆盖的变量…</option>{options.filter(option => option.binding.kind === 'variable').map(option => <option key={option.key} value={option.binding.kind === 'variable' ? option.binding.name : ''}>{option.label}</option>)}</select> : null}</div>)}
+      {outputs.map((item, index) => <div className="code-output-row code-dify-output" key={`code-output-${index}`}>
+        <label className="code-output-name">
+          {item.outputMode === 'update' ? '代码返回字段' : '变量名'}
+          {item.outputMode !== 'update'
+            ? <input aria-label="输出变量名" value={item.name} placeholder="例如 result" onChange={event => { updateOutput(index, { name: event.target.value, outputMode: item.outputMode ?? 'produce' }) }} />
+            : <code className="code-output-return-key" title={item.name || '选定覆盖目标后自动生成'}>{item.name || '选定目标后自动生成'}</code>}
+        </label>
+        <label className="code-output-type">类型
+          <select aria-label="输出变量类型" value={item.valueType ?? 'any'} onChange={event => { updateOutput(index, { valueType: event.target.value as NonNullable<typeof item.valueType> }) }}>
+            <option value="any">自动</option><option value="string">文本</option><option value="number">数字</option><option value="boolean">布尔值</option><option value="object">对象</option><option value="array">数组</option>
+          </select>
+        </label>
+        <button className="code-output-remove" type="button" aria-label="删除输出变量" onClick={() => { onChange({ ...config, outputs: outputs.filter((_, i) => i !== index) }) }}>×</button>
+        <label className="code-output-mode">变量保存方式
+          <select aria-label="输出变量保存方式" value={item.outputMode ?? 'produce'} onChange={event => { const outputMode = event.target.value as NonNullable<typeof item.outputMode>; updateOutput(index, { outputMode, updateVariable: outputMode === 'update' ? item.updateVariable ?? '' : undefined }) }}>
+            <option value="produce">产出变量</option><option value="declare">声明并持续更新</option><option value="update">覆盖已有变量</option>
+          </select>
+        </label>
+        {item.outputMode === 'update' ? <label className="code-output-target">要覆盖的变量
+          <select aria-label="选择覆盖变量" value={item.updateVariable ?? ''} title={item.updateVariable || '选择要覆盖的变量'} onChange={event => { updateOutput(index, { updateVariable: event.target.value }) }}>
+            <option value="">选择要覆盖的变量…</option>
+            {options.filter(option => option.binding.kind === 'variable').map(option => <option key={option.key} value={option.binding.kind === 'variable' ? option.binding.name : ''}>{option.label}</option>)}
+          </select>
+        </label> : null}
+      </div>)}
     </section>
 
     <details className="code-dify-test"><summary>测试代码</summary><p>测试不会改动流程变量。输入对象字段名应与上方代码输入名称一致。</p><div className="code-test-heading"><strong>input 测试值</strong><button type="button" onClick={() => { setFixture(fixtureFor(inputNames)) }}>根据输入生成</button></div><textarea rows={5} value={fixture} onChange={event => { setFixture(event.target.value) }} spellCheck={false} /><div className="code-test-heading"><strong>variables 测试值</strong><span>仅填写代码中使用到的全局变量</span></div><textarea rows={4} value={variableFixture} onChange={event => { setVariableFixture(event.target.value) }} spellCheck={false} /><button type="button" disabled={testing} onClick={() => { void test() }}>{testing ? '运行中…' : '▶ 运行测试'}</button>{testResult ? <div className={`code-test-result ${testResult.ok ? 'is-success' : 'is-error'}`}><strong>{testResult.ok ? '运行结果' : '运行失败'}</strong><pre>{testResult.ok ? JSON.stringify(testResult.value, null, 2) : testResult.message}</pre></div> : null}</details>

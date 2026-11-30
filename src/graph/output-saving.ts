@@ -1,3 +1,9 @@
+import type { SetVariableConfig } from './types.ts'
+
+export function setVariableTarget(config: SetVariableConfig): string {
+  return ((config.outputMode === 'update' || config.outputMode === 'declare') ? config.updateVariable ?? '' : config.name).trim()
+}
+
 /** Overwrite mode needs a destination, not a second user-facing variable name.
  * Keep existing output keys so saved bindings and code returns remain compatible. */
 export function completeOverwriteOutput<T extends { name: string; outputMode?: string; updateVariable?: string }>(output: T, otherNames: readonly string[]): T {

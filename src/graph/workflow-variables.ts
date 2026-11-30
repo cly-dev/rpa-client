@@ -1,6 +1,7 @@
 import { NODE_CATALOG } from './catalog.ts'
 import { approvalDataOutputs, approvalVariablePaths } from './approval-outputs.ts'
 import { upstreamNodes } from './upstream-nodes.ts'
+import { setVariableTarget } from './output-saving.ts'
 import type { JsonValue, WorkflowGraph, WorkflowNode } from './types.ts'
 
 export interface NodeOutputDefinition {
@@ -55,7 +56,10 @@ export function nodeOutputDefinitions(node: WorkflowNode): NodeOutputDefinition[
 }
 
 export function nodeDeclaredVariables(node: WorkflowNode): { name: string; type: string }[] {
-  if (node.config.type === 'set-variable') return node.config.name.trim() ? [{ name: node.config.name.trim(), type: node.config.valueType || '自动' }] : []
+  if (node.config.type === 'set-variable') {
+    const name = setVariableTarget(node.config)
+    return node.config.outputMode !== 'update' && name ? [{ name, type: node.config.valueType || '自动' }] : []
+  }
   return nodeOutputDefinitions(node).filter(item => item.declared && item.variableName).map(item => ({ name: item.variableName!, type: item.type }))
 }
 
@@ -63,7 +67,7 @@ export function nodeDeclaredVariables(node: WorkflowNode): { name: string; type:
 export function nodeVariableNames(node: WorkflowNode): string[] {
   const c = node.config
   if (c.type === 'approval') return approvalVariablePaths(c)
-  if (c.type === 'set-variable') return unique([c.name])
+  if (c.type === 'set-variable') return unique([setVariableTarget(c)])
   return unique([...nodeOutputDefinitions(node).map(item => item.variableName), ...(c.type === 'for-each' ? ['currentItem', 'currentIndex'] : [])])
 }
 function nestedNames(root: string, value: JsonValue | undefined, depth = 0): string[] {

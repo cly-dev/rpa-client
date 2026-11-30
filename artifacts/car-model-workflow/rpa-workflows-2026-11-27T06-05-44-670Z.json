@@ -1,0 +1,1060 @@
+{
+  "format": "rpa-workflow-package",
+  "formatVersion": 1,
+  "exportedAt": "2026-11-27T06:05:44.446Z",
+  "roots": [
+    {
+      "sourceId": "wf_000c7ae3-2053-475a-8222-3068046209bd",
+      "sourceVersion": 2
+    }
+  ],
+  "workflows": [
+    {
+      "sourceId": "wf_000c7ae3-2053-475a-8222-3068046209bd",
+      "sourceVersion": 2,
+      "name": "车型级联查询最后一级ID",
+      "kind": "reusable",
+      "graph": {
+        "workflowId": "wf_000c7ae3-2053-475a-8222-3068046209bd",
+        "name": "车型级联查询最后一级ID",
+        "version": 2,
+        "entryNodeId": "start_car_model",
+        "nodes": [
+          {
+            "id": "start_car_model",
+            "name": "开始",
+            "type": "start",
+            "config": {
+              "url": "",
+              "type": "start"
+            },
+            "position": {
+              "x": 0,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "code_prepare",
+            "name": "校验并规范化车型输入",
+            "type": "code",
+            "config": {
+              "code": "const target = input.carModel;\nif (!target || typeof target !== 'object' || Array.isArray(target)) throw new Error('carModel 必须是车型对象');\nconst normalizedTarget = {};\nfor (const key of ['year', 'make', 'model', 'trim', 'engine']) {\n  const item = target[key];\n  const text = item && typeof item === 'object' ? item.value : item;\n  if (text != null && typeof text !== 'string' && typeof text !== 'number') throw new Error(key + ' 必须是文案或 {value: 文案}');\n  normalizedTarget[key] = text == null ? '' : String(text).trim();\n}\nfor (const key of ['year', 'make', 'model']) if (!normalizedTarget[key]) throw new Error('缺少必填车型字段：' + key);\nreturn {\n  normalizedTarget,\n  carModelState: {lastId: null, parentId: -1, path: {}, matchedLevel: '', continueLookup: true, stopReason: '', stoppedAt: '', matchMethods: {}, candidates: []}\n};",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "carModel",
+                  "binding": {
+                    "kind": "workflow-input",
+                    "name": "carModel"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "normalizedTarget",
+                  "valueType": "object",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "carModelState",
+                  "valueType": "object",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                }
+              ],
+              "outputMode": "produce",
+              "outputName": "normalizedTarget",
+              "updateVariable": ""
+            },
+            "position": {
+              "x": 300,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "api_year",
+            "name": "查询 Year",
+            "type": "api-request",
+            "config": {
+              "url": "{{api}}/item/seller/attr/value/child/car-model",
+              "body": "",
+              "type": "api-request",
+              "fields": [],
+              "method": "GET",
+              "headers": [
+                {
+                  "name": "Accept",
+                  "value": "application/json"
+                },
+                {
+                  "name": "Authorization",
+                  "value": "Bearer {{inputs.token}}"
+                },
+                {
+                  "name": "X-SHOP-ID",
+                  "value": "{{shopId}}"
+                }
+              ],
+              "jsonPath": "",
+              "timeoutMs": 20000,
+              "outputName": "yearResponse",
+              "queryParams": [
+                {
+                  "name": "attributeId",
+                  "value": "1"
+                },
+                {
+                  "name": "parentId",
+                  "value": "-1"
+                }
+              ],
+              "responseType": "json",
+              "rawOutputName": "yearRawResponse"
+            },
+            "position": {
+              "x": 650,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "match_year",
+            "name": "匹配 Year 并保存路径",
+            "type": "code",
+            "config": {
+              "code": "const key = \"year\";\nconst nextKey = \"make\";\nconst state = input.state;\nlet list = input.response;\nfor (let depth = 0; depth < 2 && !Array.isArray(list) && list != null; depth++) {\n  if (typeof list !== 'object' || !Object.prototype.hasOwnProperty.call(list, 'data')) throw new Error(key + ' 接口响应格式异常，不能当成空车型列表');\n  list = list.data;\n}\nif (list == null) list = [];\nif (!Array.isArray(list)) throw new Error(key + ' 接口响应不是数组或 data 数组');\nconst stop = (reason, candidates = []) => ({carModelState: {...state, continueLookup: false, stopReason: reason, stoppedAt: key, candidates}});\nif (!list.length) return stop('no-children');\nfor (const row of list) {\n  if (!row || typeof row !== 'object' || !['string', 'number'].includes(typeof row.value) || !['string', 'number'].includes(typeof row.id) || String(row.id).trim() === '' || (typeof row.id === 'number' && !Number.isSafeInteger(row.id))) {\n    throw new Error(key + ' 响应项缺少合法 id/value，超大 ID 必须由接口返回字符串');\n  }\n}\nconst norm = value => String(value).trim().toLowerCase();\nconst want = norm(input.target[key]);\nlet hits = list.filter(row => norm(row.value) === want);\nlet method = 'exact';\nif (!hits.length) { hits = list.filter(row => norm(row.value).startsWith(want)); method = 'prefix'; }\nif (!hits.length) { hits = list.filter(row => norm(row.value).includes(want)); method = 'contains'; }\nif (!hits.length) return stop('no-match');\nconst unique = [...new Map(hits.map(row => [String(row.id), row])).values()];\nif (unique.length > 1) return stop('ambiguous-match', unique.map(row => ({id: row.id, value: row.value})));\nconst hit = unique[0];\nconst hasNext = !!nextKey && !!input.target[nextKey];\nreturn {carModelState: {\n  ...state,\n  lastId: hit.id,\n  parentId: hit.id,\n  path: {...state.path, [key]: {id: hit.id, value: hit.value}},\n  matchedLevel: key,\n  matchMethods: {...state.matchMethods, [key]: method},\n  continueLookup: hasNext,\n  stopReason: hasNext ? '' : nextKey ? 'missing-input' : 'matched-all',\n  stoppedAt: hasNext ? '' : nextKey || '',\n  candidates: []\n}};",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "state",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  }
+                },
+                {
+                  "name": "target",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "normalizedTarget"
+                  }
+                },
+                {
+                  "name": "response",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "yearResponse"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "carModelState",
+                  "valueType": "object",
+                  "outputMode": "update",
+                  "updateVariable": "carModelState"
+                }
+              ],
+              "outputMode": "update",
+              "outputName": "carModelState",
+              "updateVariable": "carModelState"
+            },
+            "position": {
+              "x": 950,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "continue_year",
+            "name": "是否继续查询 Make",
+            "type": "condition",
+            "config": {
+              "left": {
+                "kind": "variable",
+                "name": "carModelState"
+              },
+              "mode": "value",
+              "path": "continueLookup",
+              "type": "condition",
+              "logic": "and",
+              "equals": "true",
+              "clauses": [
+                {
+                  "path": "continueLookup",
+                  "value": true,
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  },
+                  "operator": "equals"
+                }
+              ],
+              "operator": "equals",
+              "waitForCondition": false
+            },
+            "position": {
+              "x": 1250,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "api_make",
+            "name": "查询 Make",
+            "type": "api-request",
+            "config": {
+              "url": "{{api}}/item/seller/attr/value/child/car-model",
+              "body": "",
+              "type": "api-request",
+              "fields": [],
+              "method": "GET",
+              "headers": [
+                {
+                  "name": "Accept",
+                  "value": "application/json"
+                },
+                {
+                  "name": "Authorization",
+                  "value": "Bearer {{inputs.token}}"
+                },
+                {
+                  "name": "X-SHOP-ID",
+                  "value": "{{shopId}}"
+                }
+              ],
+              "jsonPath": "",
+              "timeoutMs": 20000,
+              "outputName": "makeResponse",
+              "queryParams": [
+                {
+                  "name": "attributeId",
+                  "value": "2"
+                },
+                {
+                  "name": "parentId",
+                  "value": "{{carModelState.parentId}}"
+                }
+              ],
+              "responseType": "json",
+              "rawOutputName": "makeRawResponse"
+            },
+            "position": {
+              "x": 1600,
+              "y": 75.4748473336261
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "match_make",
+            "name": "匹配 Make 并保存路径",
+            "type": "code",
+            "config": {
+              "code": "const key = \"make\";\nconst nextKey = \"model\";\nconst state = input.state;\nlet list = input.response;\nfor (let depth = 0; depth < 2 && !Array.isArray(list) && list != null; depth++) {\n  if (typeof list !== 'object' || !Object.prototype.hasOwnProperty.call(list, 'data')) throw new Error(key + ' 接口响应格式异常，不能当成空车型列表');\n  list = list.data;\n}\nif (list == null) list = [];\nif (!Array.isArray(list)) throw new Error(key + ' 接口响应不是数组或 data 数组');\nconst stop = (reason, candidates = []) => ({carModelState: {...state, continueLookup: false, stopReason: reason, stoppedAt: key, candidates}});\nif (!list.length) return stop('no-children');\nfor (const row of list) {\n  if (!row || typeof row !== 'object' || !['string', 'number'].includes(typeof row.value) || !['string', 'number'].includes(typeof row.id) || String(row.id).trim() === '' || (typeof row.id === 'number' && !Number.isSafeInteger(row.id))) {\n    throw new Error(key + ' 响应项缺少合法 id/value，超大 ID 必须由接口返回字符串');\n  }\n}\nconst norm = value => String(value).trim().toLowerCase();\nconst want = norm(input.target[key]);\nlet hits = list.filter(row => norm(row.value) === want);\nlet method = 'exact';\nif (!hits.length) { hits = list.filter(row => norm(row.value).startsWith(want)); method = 'prefix'; }\nif (!hits.length) { hits = list.filter(row => norm(row.value).includes(want)); method = 'contains'; }\nif (!hits.length) return stop('no-match');\nconst unique = [...new Map(hits.map(row => [String(row.id), row])).values()];\nif (unique.length > 1) return stop('ambiguous-match', unique.map(row => ({id: row.id, value: row.value})));\nconst hit = unique[0];\nconst hasNext = !!nextKey && !!input.target[nextKey];\nreturn {carModelState: {\n  ...state,\n  lastId: hit.id,\n  parentId: hit.id,\n  path: {...state.path, [key]: {id: hit.id, value: hit.value}},\n  matchedLevel: key,\n  matchMethods: {...state.matchMethods, [key]: method},\n  continueLookup: hasNext,\n  stopReason: hasNext ? '' : nextKey ? 'missing-input' : 'matched-all',\n  stoppedAt: hasNext ? '' : nextKey || '',\n  candidates: []\n}};",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "state",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  }
+                },
+                {
+                  "name": "target",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "normalizedTarget"
+                  }
+                },
+                {
+                  "name": "response",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "makeResponse"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "carModelState",
+                  "valueType": "object",
+                  "outputMode": "update",
+                  "updateVariable": "carModelState"
+                }
+              ],
+              "outputMode": "update",
+              "outputName": "carModelState",
+              "updateVariable": "carModelState"
+            },
+            "position": {
+              "x": 1900,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "continue_make",
+            "name": "是否继续查询 Model",
+            "type": "condition",
+            "config": {
+              "left": {
+                "kind": "variable",
+                "name": "carModelState"
+              },
+              "mode": "value",
+              "path": "continueLookup",
+              "type": "condition",
+              "logic": "and",
+              "equals": "true",
+              "clauses": [
+                {
+                  "path": "continueLookup",
+                  "value": true,
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  },
+                  "operator": "equals"
+                }
+              ],
+              "operator": "equals",
+              "waitForCondition": false
+            },
+            "position": {
+              "x": 2200,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "api_model",
+            "name": "查询 Model",
+            "type": "api-request",
+            "config": {
+              "url": "{{api}}/item/seller/attr/value/child/car-model",
+              "body": "",
+              "type": "api-request",
+              "fields": [],
+              "method": "GET",
+              "headers": [
+                {
+                  "name": "Accept",
+                  "value": "application/json"
+                },
+                {
+                  "name": "Authorization",
+                  "value": "Bearer {{inputs.token}}"
+                },
+                {
+                  "name": "X-SHOP-ID",
+                  "value": "{{shopId}}"
+                }
+              ],
+              "jsonPath": "",
+              "timeoutMs": 20000,
+              "outputName": "modelResponse",
+              "queryParams": [
+                {
+                  "name": "attributeId",
+                  "value": "3"
+                },
+                {
+                  "name": "parentId",
+                  "value": "{{carModelState.parentId}}"
+                }
+              ],
+              "responseType": "json",
+              "rawOutputName": "modelRawResponse"
+            },
+            "position": {
+              "x": 2550,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "match_model",
+            "name": "匹配 Model 并保存路径",
+            "type": "code",
+            "config": {
+              "code": "const key = \"model\";\nconst nextKey = \"trim\";\nconst state = input.state;\nlet list = input.response;\nfor (let depth = 0; depth < 2 && !Array.isArray(list) && list != null; depth++) {\n  if (typeof list !== 'object' || !Object.prototype.hasOwnProperty.call(list, 'data')) throw new Error(key + ' 接口响应格式异常，不能当成空车型列表');\n  list = list.data;\n}\nif (list == null) list = [];\nif (!Array.isArray(list)) throw new Error(key + ' 接口响应不是数组或 data 数组');\nconst stop = (reason, candidates = []) => ({carModelState: {...state, continueLookup: false, stopReason: reason, stoppedAt: key, candidates}});\nif (!list.length) return stop('no-children');\nfor (const row of list) {\n  if (!row || typeof row !== 'object' || !['string', 'number'].includes(typeof row.value) || !['string', 'number'].includes(typeof row.id) || String(row.id).trim() === '' || (typeof row.id === 'number' && !Number.isSafeInteger(row.id))) {\n    throw new Error(key + ' 响应项缺少合法 id/value，超大 ID 必须由接口返回字符串');\n  }\n}\nconst norm = value => String(value).trim().toLowerCase();\nconst want = norm(input.target[key]);\nlet hits = list.filter(row => norm(row.value) === want);\nlet method = 'exact';\nif (!hits.length) { hits = list.filter(row => norm(row.value).startsWith(want)); method = 'prefix'; }\nif (!hits.length) { hits = list.filter(row => norm(row.value).includes(want)); method = 'contains'; }\nif (!hits.length) return stop('no-match');\nconst unique = [...new Map(hits.map(row => [String(row.id), row])).values()];\nif (unique.length > 1) return stop('ambiguous-match', unique.map(row => ({id: row.id, value: row.value})));\nconst hit = unique[0];\nconst hasNext = !!nextKey && !!input.target[nextKey];\nreturn {carModelState: {\n  ...state,\n  lastId: hit.id,\n  parentId: hit.id,\n  path: {...state.path, [key]: {id: hit.id, value: hit.value}},\n  matchedLevel: key,\n  matchMethods: {...state.matchMethods, [key]: method},\n  continueLookup: hasNext,\n  stopReason: hasNext ? '' : nextKey ? 'missing-input' : 'matched-all',\n  stoppedAt: hasNext ? '' : nextKey || '',\n  candidates: []\n}};",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "state",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  }
+                },
+                {
+                  "name": "target",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "normalizedTarget"
+                  }
+                },
+                {
+                  "name": "response",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "modelResponse"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "carModelState",
+                  "valueType": "object",
+                  "outputMode": "update",
+                  "updateVariable": "carModelState"
+                }
+              ],
+              "outputMode": "update",
+              "outputName": "carModelState",
+              "updateVariable": "carModelState"
+            },
+            "position": {
+              "x": 2850,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "continue_model",
+            "name": "是否继续查询 Trim",
+            "type": "condition",
+            "config": {
+              "left": {
+                "kind": "variable",
+                "name": "carModelState"
+              },
+              "mode": "value",
+              "path": "continueLookup",
+              "type": "condition",
+              "logic": "and",
+              "equals": "true",
+              "clauses": [
+                {
+                  "path": "continueLookup",
+                  "value": true,
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  },
+                  "operator": "equals"
+                }
+              ],
+              "operator": "equals",
+              "waitForCondition": false
+            },
+            "position": {
+              "x": 3150,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "api_trim",
+            "name": "查询 Trim",
+            "type": "api-request",
+            "config": {
+              "url": "{{api}}/item/seller/attr/value/child/car-model",
+              "body": "",
+              "type": "api-request",
+              "fields": [],
+              "method": "GET",
+              "headers": [
+                {
+                  "name": "Accept",
+                  "value": "application/json"
+                },
+                {
+                  "name": "Authorization",
+                  "value": "Bearer {{inputs.token}}"
+                },
+                {
+                  "name": "X-SHOP-ID",
+                  "value": "{{shopId}}"
+                }
+              ],
+              "jsonPath": "",
+              "timeoutMs": 20000,
+              "outputName": "trimResponse",
+              "queryParams": [
+                {
+                  "name": "attributeId",
+                  "value": "4"
+                },
+                {
+                  "name": "parentId",
+                  "value": "{{carModelState.parentId}}"
+                }
+              ],
+              "responseType": "json",
+              "rawOutputName": "trimRawResponse"
+            },
+            "position": {
+              "x": 3500,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "match_trim",
+            "name": "匹配 Trim 并保存路径",
+            "type": "code",
+            "config": {
+              "code": "const key = \"trim\";\nconst nextKey = \"engine\";\nconst state = input.state;\nlet list = input.response;\nfor (let depth = 0; depth < 2 && !Array.isArray(list) && list != null; depth++) {\n  if (typeof list !== 'object' || !Object.prototype.hasOwnProperty.call(list, 'data')) throw new Error(key + ' 接口响应格式异常，不能当成空车型列表');\n  list = list.data;\n}\nif (list == null) list = [];\nif (!Array.isArray(list)) throw new Error(key + ' 接口响应不是数组或 data 数组');\nconst stop = (reason, candidates = []) => ({carModelState: {...state, continueLookup: false, stopReason: reason, stoppedAt: key, candidates}});\nif (!list.length) return stop('no-children');\nfor (const row of list) {\n  if (!row || typeof row !== 'object' || !['string', 'number'].includes(typeof row.value) || !['string', 'number'].includes(typeof row.id) || String(row.id).trim() === '' || (typeof row.id === 'number' && !Number.isSafeInteger(row.id))) {\n    throw new Error(key + ' 响应项缺少合法 id/value，超大 ID 必须由接口返回字符串');\n  }\n}\nconst norm = value => String(value).trim().toLowerCase();\nconst want = norm(input.target[key]);\nlet hits = list.filter(row => norm(row.value) === want);\nlet method = 'exact';\nif (!hits.length) { hits = list.filter(row => norm(row.value).startsWith(want)); method = 'prefix'; }\nif (!hits.length) { hits = list.filter(row => norm(row.value).includes(want)); method = 'contains'; }\nif (!hits.length) return stop('no-match');\nconst unique = [...new Map(hits.map(row => [String(row.id), row])).values()];\nif (unique.length > 1) return stop('ambiguous-match', unique.map(row => ({id: row.id, value: row.value})));\nconst hit = unique[0];\nconst hasNext = !!nextKey && !!input.target[nextKey];\nreturn {carModelState: {\n  ...state,\n  lastId: hit.id,\n  parentId: hit.id,\n  path: {...state.path, [key]: {id: hit.id, value: hit.value}},\n  matchedLevel: key,\n  matchMethods: {...state.matchMethods, [key]: method},\n  continueLookup: hasNext,\n  stopReason: hasNext ? '' : nextKey ? 'missing-input' : 'matched-all',\n  stoppedAt: hasNext ? '' : nextKey || '',\n  candidates: []\n}};",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "state",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  }
+                },
+                {
+                  "name": "target",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "normalizedTarget"
+                  }
+                },
+                {
+                  "name": "response",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "trimResponse"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "carModelState",
+                  "valueType": "object",
+                  "outputMode": "update",
+                  "updateVariable": "carModelState"
+                }
+              ],
+              "outputMode": "update",
+              "outputName": "carModelState",
+              "updateVariable": "carModelState"
+            },
+            "position": {
+              "x": 3800,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "continue_trim",
+            "name": "是否继续查询 Engine",
+            "type": "condition",
+            "config": {
+              "left": {
+                "kind": "variable",
+                "name": "carModelState"
+              },
+              "mode": "value",
+              "path": "continueLookup",
+              "type": "condition",
+              "logic": "and",
+              "equals": "true",
+              "clauses": [
+                {
+                  "path": "continueLookup",
+                  "value": true,
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  },
+                  "operator": "equals"
+                }
+              ],
+              "operator": "equals",
+              "waitForCondition": false
+            },
+            "position": {
+              "x": 4100,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "api_engine",
+            "name": "查询 Engine",
+            "type": "api-request",
+            "config": {
+              "url": "{{api}}/item/seller/attr/value/child/car-model",
+              "body": "",
+              "type": "api-request",
+              "fields": [],
+              "method": "GET",
+              "headers": [
+                {
+                  "name": "Accept",
+                  "value": "application/json"
+                },
+                {
+                  "name": "Authorization",
+                  "value": "Bearer {{inputs.token}}"
+                },
+                {
+                  "name": "X-SHOP-ID",
+                  "value": "{{shopId}}"
+                }
+              ],
+              "jsonPath": "",
+              "timeoutMs": 20000,
+              "outputName": "engineResponse",
+              "queryParams": [
+                {
+                  "name": "attributeId",
+                  "value": "5"
+                },
+                {
+                  "name": "parentId",
+                  "value": "{{carModelState.parentId}}"
+                }
+              ],
+              "responseType": "json",
+              "rawOutputName": "engineRawResponse"
+            },
+            "position": {
+              "x": 4450,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "match_engine",
+            "name": "匹配 Engine 并保存路径",
+            "type": "code",
+            "config": {
+              "code": "const key = \"engine\";\nconst nextKey = null;\nconst state = input.state;\nlet list = input.response;\nfor (let depth = 0; depth < 2 && !Array.isArray(list) && list != null; depth++) {\n  if (typeof list !== 'object' || !Object.prototype.hasOwnProperty.call(list, 'data')) throw new Error(key + ' 接口响应格式异常，不能当成空车型列表');\n  list = list.data;\n}\nif (list == null) list = [];\nif (!Array.isArray(list)) throw new Error(key + ' 接口响应不是数组或 data 数组');\nconst stop = (reason, candidates = []) => ({carModelState: {...state, continueLookup: false, stopReason: reason, stoppedAt: key, candidates}});\nif (!list.length) return stop('no-children');\nfor (const row of list) {\n  if (!row || typeof row !== 'object' || !['string', 'number'].includes(typeof row.value) || !['string', 'number'].includes(typeof row.id) || String(row.id).trim() === '' || (typeof row.id === 'number' && !Number.isSafeInteger(row.id))) {\n    throw new Error(key + ' 响应项缺少合法 id/value，超大 ID 必须由接口返回字符串');\n  }\n}\nconst norm = value => String(value).trim().toLowerCase();\nconst want = norm(input.target[key]);\nlet hits = list.filter(row => norm(row.value) === want);\nlet method = 'exact';\nif (!hits.length) { hits = list.filter(row => norm(row.value).startsWith(want)); method = 'prefix'; }\nif (!hits.length) { hits = list.filter(row => norm(row.value).includes(want)); method = 'contains'; }\nif (!hits.length) return stop('no-match');\nconst unique = [...new Map(hits.map(row => [String(row.id), row])).values()];\nif (unique.length > 1) return stop('ambiguous-match', unique.map(row => ({id: row.id, value: row.value})));\nconst hit = unique[0];\nconst hasNext = !!nextKey && !!input.target[nextKey];\nreturn {carModelState: {\n  ...state,\n  lastId: hit.id,\n  parentId: hit.id,\n  path: {...state.path, [key]: {id: hit.id, value: hit.value}},\n  matchedLevel: key,\n  matchMethods: {...state.matchMethods, [key]: method},\n  continueLookup: hasNext,\n  stopReason: hasNext ? '' : nextKey ? 'missing-input' : 'matched-all',\n  stoppedAt: hasNext ? '' : nextKey || '',\n  candidates: []\n}};",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "state",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  }
+                },
+                {
+                  "name": "target",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "normalizedTarget"
+                  }
+                },
+                {
+                  "name": "response",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "engineResponse"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "carModelState",
+                  "valueType": "object",
+                  "outputMode": "update",
+                  "updateVariable": "carModelState"
+                }
+              ],
+              "outputMode": "update",
+              "outputName": "carModelState",
+              "updateVariable": "carModelState"
+            },
+            "position": {
+              "x": 4750,
+              "y": 100
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "code_result",
+            "name": "输出最深 ID、路径与匹配状态",
+            "type": "code",
+            "config": {
+              "code": "const state = input.state;\nconst isValid = ['year', 'make', 'model'].every(key => Object.prototype.hasOwnProperty.call(state.path, key));\nconst usedSoftMatch = Object.values(state.matchMethods).some(method => method !== 'exact');\nreturn {\n  lastId: state.lastId,\n  path: state.path,\n  isValid,\n  matchedLevel: state.matchedLevel,\n  stopReason: state.stopReason,\n  stoppedAt: state.stoppedAt,\n  matchMethods: state.matchMethods,\n  candidates: state.candidates,\n  needsReview: !isValid || usedSoftMatch || ['no-match', 'ambiguous-match'].includes(state.stopReason)\n};",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "state",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "carModelState"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "lastId",
+                  "valueType": "any",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "path",
+                  "valueType": "object",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "isValid",
+                  "valueType": "boolean",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "matchedLevel",
+                  "valueType": "string",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "stopReason",
+                  "valueType": "string",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "stoppedAt",
+                  "valueType": "string",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "matchMethods",
+                  "valueType": "object",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "candidates",
+                  "valueType": "array",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "needsReview",
+                  "valueType": "boolean",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                }
+              ],
+              "outputMode": "produce",
+              "outputName": "lastId",
+              "updateVariable": ""
+            },
+            "position": {
+              "x": 5400,
+              "y": 450
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "end_car_model",
+            "name": "结束",
+            "type": "end",
+            "config": {
+              "type": "end"
+            },
+            "position": {
+              "x": 5750,
+              "y": 450
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "edge_3a28f7e709",
+            "sourcePort": "default",
+            "sourceNodeId": "start_car_model",
+            "targetNodeId": "code_prepare"
+          },
+          {
+            "id": "edge_5f8fdeb9f0",
+            "sourcePort": "default",
+            "sourceNodeId": "api_year",
+            "targetNodeId": "match_year"
+          },
+          {
+            "id": "edge_c9ae5d2c10",
+            "sourcePort": "default",
+            "sourceNodeId": "code_prepare",
+            "targetNodeId": "api_year"
+          },
+          {
+            "id": "edge_0936ea52fe",
+            "sourcePort": "default",
+            "sourceNodeId": "match_year",
+            "targetNodeId": "continue_year"
+          },
+          {
+            "id": "edge_bd3fa1876c",
+            "sourcePort": "matched",
+            "sourceNodeId": "continue_year",
+            "targetNodeId": "api_make"
+          },
+          {
+            "id": "edge_0c2ccb77ff",
+            "sourcePort": "else",
+            "sourceNodeId": "continue_year",
+            "targetNodeId": "code_result"
+          },
+          {
+            "id": "edge_62502f49e1",
+            "sourcePort": "default",
+            "sourceNodeId": "api_make",
+            "targetNodeId": "match_make"
+          },
+          {
+            "id": "edge_c1623bf730",
+            "sourcePort": "default",
+            "sourceNodeId": "match_make",
+            "targetNodeId": "continue_make"
+          },
+          {
+            "id": "edge_13bddc6c02",
+            "sourcePort": "matched",
+            "sourceNodeId": "continue_make",
+            "targetNodeId": "api_model"
+          },
+          {
+            "id": "edge_0df77386b0",
+            "sourcePort": "else",
+            "sourceNodeId": "continue_make",
+            "targetNodeId": "code_result"
+          },
+          {
+            "id": "edge_d5d237b6d2",
+            "sourcePort": "default",
+            "sourceNodeId": "api_model",
+            "targetNodeId": "match_model"
+          },
+          {
+            "id": "edge_526ee7b6ec",
+            "sourcePort": "default",
+            "sourceNodeId": "match_model",
+            "targetNodeId": "continue_model"
+          },
+          {
+            "id": "edge_610a256881",
+            "sourcePort": "matched",
+            "sourceNodeId": "continue_model",
+            "targetNodeId": "api_trim"
+          },
+          {
+            "id": "edge_1112c7e615",
+            "sourcePort": "else",
+            "sourceNodeId": "continue_model",
+            "targetNodeId": "code_result"
+          },
+          {
+            "id": "edge_add4d8f75f",
+            "sourcePort": "default",
+            "sourceNodeId": "api_trim",
+            "targetNodeId": "match_trim"
+          },
+          {
+            "id": "edge_b367303dbf",
+            "sourcePort": "default",
+            "sourceNodeId": "match_trim",
+            "targetNodeId": "continue_trim"
+          },
+          {
+            "id": "edge_073472979e",
+            "sourcePort": "matched",
+            "sourceNodeId": "continue_trim",
+            "targetNodeId": "api_engine"
+          },
+          {
+            "id": "edge_a02bcdb918",
+            "sourcePort": "else",
+            "sourceNodeId": "continue_trim",
+            "targetNodeId": "code_result"
+          },
+          {
+            "id": "edge_c0b77a84ef",
+            "sourcePort": "default",
+            "sourceNodeId": "api_engine",
+            "targetNodeId": "match_engine"
+          },
+          {
+            "id": "edge_1117a74c0f",
+            "sourcePort": "default",
+            "sourceNodeId": "match_engine",
+            "targetNodeId": "code_result"
+          },
+          {
+            "id": "edge_a5fa6a184b",
+            "sourcePort": "default",
+            "sourceNodeId": "code_result",
+            "targetNodeId": "end_car_model"
+          }
+        ],
+        "context": {
+          "inputs": [
+            {
+              "name": "carModel",
+              "type": "object",
+              "required": true,
+              "description": "车型文案：{year,make,model,trim?,engine?}；各层支持字符串/数字或 {value: 文案}"
+            },
+            {
+              "name": "token",
+              "type": "string",
+              "required": true,
+              "description": "token"
+            }
+          ],
+          "variables": [
+            {
+              "name": "shopId",
+              "type": "string",
+              "required": false,
+              "description": "店铺Id",
+              "defaultValue": "2022"
+            },
+            {
+              "name": "api",
+              "type": "string",
+              "required": false,
+              "description": "后端请求接口地址",
+              "defaultValue": " https://seller-api.a-premium.com"
+            }
+          ]
+        },
+        "llm": null
+      }
+    }
+  ]
+}
