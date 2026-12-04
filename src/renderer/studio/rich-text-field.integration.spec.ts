@@ -8,6 +8,7 @@ describe.skipIf((process.env.RPA_BROWSER_INTEGRATION !== '1' && import.meta.env.
   it('saves per-node delivery mode and applies rich drafts only on confirmation', async () => {
     const html = `<html><body><div id="root"></div><script type="module">
 import React from '/node_modules/.vite/deps/react.js';import ReactDOM from '/node_modules/.vite/deps/react-dom_client.js';
+import {ApprovalRichText} from '/src/renderer/studio/ApprovalRichText.tsx';window.showPreview=value=>{const container=document.createElement('div');container.id='preview';document.body.append(container);ReactDOM.createRoot(container).render(React.createElement(ApprovalRichText,{value}))};
 import {Properties} from '/src/renderer/studio/Properties.tsx';import {createNode} from '/src/graph/mutate.ts';import '/src/renderer/styles.css';
 window.fetch=async()=>({ok:true,status:200,json:async()=>({code:0,data:{items:[]}})});
 const notice=createNode('handoff',{x:0,y:0});notice.config.note='Hello {{orderId}}';notice.notifications={enabled:true,onSuccess:true,messageTemplate:'Hello {{orderId}}'};
@@ -49,17 +50,40 @@ function App(){const [graph,setGraph]=React.useState({workflowId:'test',name:'�
       await page.keyboard.press('ControlOrMeta+A')
       await dialog.getByRole('button', { name: '加粗', exact: true }).click()
       await expect.poll(() => dialog.getByRole('textbox', { name: '通知内容', exact: true }).innerHTML()).toMatch(/<(b|strong)>/)
+      await dialog.getByRole('combobox', { name: '行高', exact: true }).selectOption('2')
+      await expect.poll(() => dialog.getByRole('textbox', { name: '通知内容', exact: true }).innerHTML()).toMatch(/line-height:\s*2/)
+      await dialog.getByRole('combobox', { name: '段落样式', exact: true }).selectOption('h2')
+      await expect.poll(() => dialog.getByRole('textbox', { name: '通知内容', exact: true }).innerHTML()).toMatch(/<h2[^>]*line-height:\s*2/)
+
       await dialog.getByRole('button', { name: '应用内容', exact: true }).click()
       const content = await page.evaluate(() => (window as any).graph.nodes[0].notifications.messageTemplate)
       expect(content).toMatch(/<(b|strong)>/)
       expect(content).toContain('{{orderId}}')
+      expect(content).toMatch(/line-height:\s*2/)
+      await page.evaluate(value => (window as any).showPreview(value), content)
+      await expect.poll(() => page.locator('#preview h2').evaluate(element => (element as HTMLElement).style.lineHeight)).toBe('2')
       expect(await page.evaluate(() => (window as any).graph.nodes[0].config.note)).toBe(content)
       expect(await summary.isChecked()).toBe(true)
+      await page.getByRole('button', { name: '富文本编辑', exact: true }).click()
+      dialog = page.getByRole('dialog', { name: '富文本编辑：通知内容', exact: true })
+      await expect.poll(() => dialog.getByRole('combobox', { name: '行高', exact: true }).inputValue()).toBe('2')
+      await dialog.getByRole('combobox', { name: '行高', exact: true }).selectOption('1.5')
+      await expect.poll(() => dialog.getByRole('textbox', { name: '通知内容', exact: true }).innerHTML()).toMatch(/line-height:\s*1.5/)
+      await dialog.getByRole('button', { name: '撤销', exact: true }).click()
+      await expect.poll(() => dialog.getByRole('textbox', { name: '通知内容', exact: true }).innerHTML()).toMatch(/line-height:\s*2/)
+      await dialog.getByRole('button', { name: '取消', exact: true }).click()
+      expect(await page.evaluate(() => (window as any).graph.nodes[0].notifications.messageTemplate)).toBe(content)
+
       await page.evaluate(() => (window as any).selectPage())
       await page.getByRole('button', { name: '富文本编辑', exact: true }).click()
       dialog = page.getByRole('dialog', { name: '富文本编辑：步骤 1 输入内容', exact: true })
       await dialog.getByRole('textbox', { name: '步骤 1 输入内容', exact: true }).click()
       await page.keyboard.press('ControlOrMeta+A'); await page.keyboard.type('Page {{orderId}}')
+      await page.keyboard.press('Enter'); await page.keyboard.type('Second paragraph')
+      await page.keyboard.press('ControlOrMeta+A')
+      await dialog.getByRole('combobox', { name: '行高', exact: true }).selectOption('1.5')
+      await expect.poll(() => dialog.getByRole('textbox', { name: '步骤 1 输入内容', exact: true }).locator('[style*="line-height"]').count()).toBeGreaterThanOrEqual(2)
+
       await dialog.getByRole('button', { name: '应用内容', exact: true }).click()
       expect(await page.evaluate(() => (window as any).graph.nodes[1].config.steps[0].value.value)).toContain('Page {{orderId}}')
       expect(await page.evaluate(() => (window as any).graph.nodes[1].config.steps[0].inputFormat)).toBe('html')
@@ -67,9 +91,10 @@ function App(){const [graph,setGraph]=React.useState({workflowId:'test',name:'�
       await targetPage.setContent('<div id="rich" contenteditable="true">Old</div><input id="plain">')
       await targetPage.evaluate(() => { (window as any).inputEvents = 0; document.querySelector('#rich')!.addEventListener('input', () => { (window as any).inputEvents++ }) })
       const target = targetPage.locator('#rich')
-      expect(await typeRichContent(target, '<p><strong>New</strong></p><img src="x" onerror="alert(1)"><script>bad()</script>', false)).toBe(true)
+      expect(await typeRichContent(target, '<p style="line-height: 2"><strong>New</strong></p><img src="x" onerror="alert(1)"><script>bad()</script>', false)).toBe(true)
       expect(await target.innerHTML()).toMatch(/<(b|strong)>New<\/(b|strong)>/)
       expect(await target.innerHTML()).not.toMatch(/script|onerror|img/)
+      expect(await target.locator('[style*="line-height"]').first().evaluate(element => (element as HTMLElement).style.lineHeight)).toBe('2')
       expect(await typeRichContent(target, '<p>More</p>', true)).toBe(true)
       expect(await target.innerText()).toContain('New')
       expect(await target.innerText()).toContain('More')

@@ -7,7 +7,7 @@ export function sanitizeReviewHtml(html: string): string {
   for (const element of doc.body.querySelectorAll<HTMLElement>('*')) {
     const style = element.style
     const kept: [string, string][] = []
-    for (const name of ['color', 'background-color', 'font-weight', 'font-style', 'text-decoration', 'text-align', 'font-size']) {
+    for (const name of ['color', 'background-color', 'font-weight', 'font-style', 'text-decoration', 'text-align', 'font-size', 'line-height']) {
       const value = style.getPropertyValue(name)
       if (value && !/url\s*\(|expression|var\s*\(/i.test(value)) kept.push([name, value])
     }

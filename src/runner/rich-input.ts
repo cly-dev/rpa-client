@@ -13,7 +13,7 @@ export async function typeRichContent(target: Locator, html: string, append: boo
       }
       if (node.hasAttribute('href') && !/^https?:\/\//i.test(node.getAttribute('href') ?? '')) node.removeAttribute('href')
       const style = (node as HTMLElement).style
-      const kept = ['color', 'background-color', 'font-weight', 'font-style', 'text-decoration', 'text-align', 'font-size']
+      const kept = ['color', 'background-color', 'font-weight', 'font-style', 'text-decoration', 'text-align', 'font-size', 'line-height']
         .map(name => [name, style.getPropertyValue(name)] as const)
         .filter(([, value]) => value && !/url\s*\(|expression|var\s*\(/i.test(value))
       node.removeAttribute('style')

@@ -31,6 +31,9 @@ export function RichEditor({ initial, onChange, disabled, label = '审核内容'
   const interacted = useRef(false)
   const [link, setLink] = useState<string>()
   const [color, setColor] = useState('#334155')
+  const [lineHeight, setLineHeight] = useState('default')
+  const lineHeightRange = useRef<Range>()
+  const lineHeights = ['1', '1.15', '1.25', '1.5', '1.75', '2', '2.5', '3']
   const [formats, setFormats] = useState<Record<string, boolean>>({})
   const linkRange = useRef<Range>()
   const changed = useRef(onChange)
@@ -44,7 +47,13 @@ export function RichEditor({ initial, onChange, disabled, label = '审核内容'
     } })
     editor.current = instance
     instance.setHTML(initialReviewHtml(initial))
-    const sync = (): void => setFormats(Object.fromEntries(['B', 'I', 'U', 'S', 'UL', 'OL'].map(tag => [tag, instance.hasFormat(tag)])))
+    const sync = (): void => {
+      setFormats(Object.fromEntries(['B', 'I', 'U', 'S', 'UL', 'OL'].map(tag => [tag, instance.hasFormat(tag)])))
+      const heights = new Set<string>()
+      instance.forEachBlock(block => { heights.add(block.style.lineHeight || 'default') }, false)
+      setLineHeight(heights.size > 1 ? 'mixed' : [...heights][0] || 'default')
+    }
+    sync()
     interacted.current = false
     const markInteraction = (): void => { interacted.current = true }
     const element = root.current
@@ -60,7 +69,15 @@ export function RichEditor({ initial, onChange, disabled, label = '审核内容'
   const button = (icon: ReviewIcon, label: string, command: (instance: Squire) => void, pressed?: boolean): ReactNode => <button type="button" className="review-tool" aria-label={label} title={label} aria-pressed={pressed} disabled={disabled} onMouseDown={event => event.preventDefault()} onClick={() => action(command)}><EditorIcon name={icon}/></button>
   return <div className={`review-rich-editor${disabled ? ' is-readonly' : ''}`}>
     <div className="review-rich-toolbar" role="toolbar" aria-label="富文本格式">
-      <div className="review-tool-group"><select aria-label="段落样式" title="段落样式" disabled={disabled} defaultValue="p" onChange={event => { const tag = event.target.value; action(e => { e.modifyBlocks(fragment => { for (const block of fragment.querySelectorAll('p,div,h1,h2,h3,h4')) { const next = document.createElement(tag); next.append(...Array.from(block.childNodes)); block.replaceWith(next) } return fragment }) }); event.target.value = 'p' }}><option value="p">正文</option><option value="h2">标题</option><option value="h3">小标题</option></select></div>
+      <div className="review-tool-group"><select aria-label="段落样式" title="段落样式" disabled={disabled} defaultValue="p" onChange={event => { const tag = event.target.value; action(e => { e.modifyBlocks(fragment => { for (const block of fragment.querySelectorAll('p,div,h1,h2,h3,h4')) { const next = document.createElement(tag); next.style.cssText = (block as HTMLElement).style.cssText; next.append(...Array.from(block.childNodes)); block.replaceWith(next) } return fragment }) }); event.target.value = 'p' }}><option value="p">正文</option><option value="h2">标题</option><option value="h3">小标题</option></select></div>
+      <div className="review-tool-group"><select className="review-line-height" aria-label="行高" title="设置当前段落或选中段落的行高" disabled={disabled} value={lineHeight} onPointerDown={() => { lineHeightRange.current = editor.current?.getSelection().cloneRange() }} onFocus={() => { lineHeightRange.current = editor.current?.getSelection().cloneRange() }} onChange={event => {
+        const value = event.target.value
+        action(instance => {
+          if (lineHeightRange.current) instance.setSelection(lineHeightRange.current)
+          instance.forEachBlock(block => { if (value === 'default') block.style.removeProperty('line-height'); else block.style.lineHeight = value }, true)
+        })
+        setLineHeight(value)
+      }}><option value="default">默认行高</option>{lineHeight === 'mixed' ? <option value="mixed" disabled>多种行高</option> : null}{!['default', 'mixed', ...lineHeights].includes(lineHeight) ? <option value={lineHeight}>当前 {lineHeight}</option> : null}{lineHeights.map(value => <option key={value} value={value}>{value} 倍</option>)}</select></div>
       <span className="review-tool-divider"/>
       <div className="review-tool-group">
         {button('bold', '加粗', e => { e.hasFormat('B') ? e.removeBold() : e.bold() }, formats.B)}
