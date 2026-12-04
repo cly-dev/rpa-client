@@ -1,0 +1,143 @@
+{
+  "workflowId": "upload-file-to-s3-template",
+  "name": "申请凭证并上传文件到 S3",
+  "version": 1,
+  "entryNodeId": "start",
+  "context": {
+    "inputs": [
+      { "name": "shopId", "type": "string", "required": true, "defaultValue": "2022" }
+    ],
+    "variables": []
+  },
+  "nodes": [
+    {
+      "id": "start",
+      "type": "start",
+      "name": "开始",
+      "position": { "x": 80, "y": 180 },
+      "inputBindings": {},
+      "config": { "type": "start", "url": "" },
+      "execution": { "timeoutMs": 30000, "maxAttempts": 1, "onError": "fail-run" }
+    },
+    {
+      "id": "download-source-file",
+      "type": "file-download",
+      "name": "下载源文件",
+      "position": { "x": 350, "y": 180 },
+      "inputBindings": {},
+      "config": {
+        "type": "file-download",
+        "selector": "a[download]",
+        "timeoutMs": 60000,
+        "maxSizeMb": 100,
+        "outputName": "downloadedFile"
+      },
+      "execution": { "timeoutMs": 61000, "maxAttempts": 1, "onError": "human-handoff" }
+    },
+    {
+      "id": "parse-file-metadata",
+      "type": "code",
+      "name": "解析文件信息",
+      "position": { "x": 600, "y": 180 },
+      "inputBindings": {},
+      "config": {
+        "type": "code",
+        "preset": "custom",
+        "input": { "kind": "literal", "value": "" },
+        "inputs": [{ "name": "downloadedFile", "binding": { "kind": "node-output", "nodeId": "download-source-file", "port": "downloadedFile" } }],
+        "outputs": [
+          { "name": "fileSuffix", "valueType": "string" },
+          { "name": "mimeType", "valueType": "string" },
+          { "name": "fileType", "valueType": "string" }
+        ],
+        "code": "const name = String(input.downloadedFile.fileName || '');\nconst dot = name.lastIndexOf('.');\nconst fileSuffix = dot >= 0 ? name.slice(dot) : '';\nconst mimeType = String(input.downloadedFile.mimeType || 'application/octet-stream');\nreturn { fileSuffix, mimeType, fileType: 'OTHER' };",
+        "outputName": "fileMetadata"
+      },
+      "execution": { "timeoutMs": 5000, "maxAttempts": 1, "onError": "human-handoff" }
+    },
+    {
+      "id": "request-upload-ticket",
+      "type": "api-request",
+      "name": "申请上传凭证",
+      "position": { "x": 880, "y": 180 },
+      "inputBindings": {},
+      "config": {
+        "type": "api-request",
+        "url": "https://admin.a-premium-test.com/infra/seller/file/address",
+        "method": "GET",
+        "queryParams": [
+          { "name": "fileSuffix", "value": "{{outputs.parse-file-metadata.fileSuffix}}" },
+          { "name": "fileType", "value": "{{outputs.parse-file-metadata.fileType}}" },
+          { "name": "shopId", "value": "{{inputs.shopId}}" }
+        ],
+        "headers": [],
+        "body": "",
+        "responseType": "json",
+        "jsonPath": "",
+        "outputName": "ticketResponse",
+        "rawOutputName": "",
+        "fields": [{ "name": "uploadTicket", "path": "uploadTicket" }],
+        "timeoutMs": 30000
+      },
+      "execution": { "timeoutMs": 30000, "maxAttempts": 1, "onError": "human-handoff" }
+    },
+    {
+      "id": "put-file-to-s3",
+      "type": "api-request",
+      "name": "二进制上传到 S3",
+      "position": { "x": 1160, "y": 180 },
+      "inputBindings": {},
+      "config": {
+        "type": "api-request",
+        "url": "{{outputs.request-upload-ticket.uploadTicket}}",
+        "method": "PUT",
+        "queryParams": [],
+        "headers": [{ "name": "Content-Type", "value": "{{outputs.parse-file-metadata.mimeType}}" }],
+        "body": "",
+        "bodyType": "binary",
+        "file": { "kind": "node-output", "nodeId": "download-source-file", "port": "downloadedFile" },
+        "responseType": "text",
+        "jsonPath": "",
+        "outputName": "uploadResponse",
+        "rawOutputName": "",
+        "fields": [],
+        "timeoutMs": 120000
+      },
+      "execution": { "timeoutMs": 120000, "maxAttempts": 1, "onError": "human-handoff" }
+    },
+    {
+      "id": "make-file-url",
+      "type": "code",
+      "name": "生成最终文件地址",
+      "position": { "x": 1440, "y": 180 },
+      "inputBindings": {},
+      "config": {
+        "type": "code",
+        "preset": "custom",
+        "input": { "kind": "literal", "value": "" },
+        "inputs": [{ "name": "uploadTicket", "binding": { "kind": "node-output", "nodeId": "request-upload-ticket", "port": "uploadTicket" } }],
+        "outputs": [{ "name": "fileUrl", "valueType": "string" }],
+        "code": "const match = /^https?:\\/\\/[^/]+[^?#]*/.exec(input.uploadTicket);\nif (!match) throw new Error('上传凭证不是有效 URL');\nreturn { fileUrl: match[0] };",
+        "outputName": "fileUrl"
+      },
+      "execution": { "timeoutMs": 5000, "maxAttempts": 1, "onError": "human-handoff" }
+    },
+    {
+      "id": "end",
+      "type": "end",
+      "name": "结束",
+      "position": { "x": 1700, "y": 180 },
+      "inputBindings": {},
+      "config": { "type": "end" },
+      "execution": { "timeoutMs": 30000, "maxAttempts": 1, "onError": "fail-run" }
+    }
+  ],
+  "edges": [
+    { "id": "edge-start-download", "sourceNodeId": "start", "sourcePort": "default", "targetNodeId": "download-source-file" },
+    { "id": "edge-download-metadata", "sourceNodeId": "download-source-file", "sourcePort": "default", "targetNodeId": "parse-file-metadata" },
+    { "id": "edge-metadata-ticket", "sourceNodeId": "parse-file-metadata", "sourcePort": "default", "targetNodeId": "request-upload-ticket" },
+    { "id": "edge-ticket-put", "sourceNodeId": "request-upload-ticket", "sourcePort": "default", "targetNodeId": "put-file-to-s3" },
+    { "id": "edge-put-url", "sourceNodeId": "put-file-to-s3", "sourcePort": "default", "targetNodeId": "make-file-url" },
+    { "id": "edge-url-end", "sourceNodeId": "make-file-url", "sourcePort": "default", "targetNodeId": "end" }
+  ]
+}

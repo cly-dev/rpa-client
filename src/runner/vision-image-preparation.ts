@@ -1,4 +1,4 @@
-import { nativeImage } from 'electron'
+import { BrowserWindow, nativeImage } from 'electron'
 import type { VisionImageInput } from './browser-run.ts'
 
 export const VISION_PATCH_BUDGET = 24_000
@@ -6,6 +6,14 @@ const MAX_SOURCE_BYTES = 25 * 1024 * 1024
 const MAX_INPUT_PIXELS = 100_000_000
 const MAX_TOTAL_BYTES = 24 * 1024 * 1024
 const PATCH_SIZE = 32
+
+function detectImageMime(bytes: Buffer): 'png' | 'jpeg' | 'gif' | 'webp' | undefined {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'png'
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'jpeg'
+  if (bytes.length >= 6 && bytes.toString('ascii', 0, 4) === 'GIF8') return 'gif'
+  if (bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'webp'
+  return undefined
+}
 
 export interface VisionBitmap {
   isEmpty(): boolean
@@ -76,7 +84,9 @@ async function imageBytes(source: string, fetcher: typeof globalThis.fetch, time
     if (data[2]!.length > MAX_SOURCE_BYTES * 4 / 3 + 16) throw new Error('原始图片超过 25 MB，请先减小图片')
     const bytes = Buffer.from(data[2]!, 'base64')
     if (!bytes.length || bytes.length > MAX_SOURCE_BYTES) throw new Error('原始图片为空或超过 25 MB')
-    return { bytes, mime: data[1]!.toLowerCase() === 'jpg' ? 'jpeg' : data[1]!.toLowerCase() }
+    const mime = detectImageMime(bytes)
+    if (mime === undefined) throw new Error('Base64 内容没有有效的 PNG、JPEG、WebP 或 GIF 文件签名')
+    return { bytes, mime }
   }
   if (!/^https?:\/\//i.test(source)) throw new Error('图片来源必须为 HTTP(S) 地址或 Base64 图片')
   let response: Response
@@ -98,8 +108,47 @@ async function imageBytes(source: string, fetcher: typeof globalThis.fetch, time
     }
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
   const bytes = Buffer.concat(chunks)
-  const mime = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpeg' : bytes.toString('ascii', 0, 4) === 'GIF8' ? 'gif' : bytes.toString('ascii', 0, 4) === 'RIFF' ? 'webp' : 'png'
+  const mime = detectImageMime(bytes)
+  if (mime === undefined) {
+    const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() || '未提供'
+    const preview = bytes.subarray(0, 24).toString('ascii').replace(/[^\x20-\x7e]/g, '.')
+    throw new Error(`图片地址返回的内容不是 PNG、JPEG、WebP 或 GIF（Content-Type: ${contentType}；${bytes.length} 字节；文件头: ${preview || '空'}）`)
+  }
   return { bytes, mime }
+}
+
+async function transcodeWebpWithChromium(bytes: Buffer, target?: { width: number; height: number }): Promise<{ bytes: Buffer; original: { width: number; height: number } }> {
+  const window = new BrowserWindow({
+    show: false,
+    width: 1,
+    height: 1,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  })
+  try {
+    await window.loadURL('data:text/html;charset=utf-8,<html><body></body></html>')
+    const dataUrl = `data:image/webp;base64,${bytes.toString('base64')}`
+    const result = await window.webContents.executeJavaScript(`(async () => {
+      const response = await fetch(${JSON.stringify(dataUrl)});
+      const bitmap = await createImageBitmap(await response.blob());
+      const width = ${target === undefined ? 'bitmap.width' : String(target.width)};
+      const height = ${target === undefined ? 'bitmap.height' : String(target.height)};
+      const canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('无法创建图片转换画布');
+      context.imageSmoothingEnabled = true; context.imageSmoothingQuality = 'high';
+      context.drawImage(bitmap, 0, 0, width, height);
+      return { dataUrl: canvas.toDataURL('image/png'), width: bitmap.width, height: bitmap.height };
+    })()`, true) as { dataUrl?: unknown; width?: unknown; height?: unknown }
+    if (typeof result.dataUrl !== 'string' || !result.dataUrl.startsWith('data:image/png;base64,')) throw new Error('Chromium 没有生成有效的 PNG 图片')
+    const encoded = result.dataUrl.slice('data:image/png;base64,'.length)
+    const output = Buffer.from(encoded, 'base64')
+    const width = Number(result.width), height = Number(result.height)
+    if (!output.length || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw new Error('Chromium 图片转换结果无效')
+    return { bytes: output, original: { width, height } }
+  } finally {
+    if (!window.isDestroyed()) window.destroy()
+  }
 }
 
 export async function prepareVisionImages(images: readonly VisionImageInput[], options: VisionPreparationOptions = {}): Promise<{ images: VisionImageInput[]; logs: string[] }> {
@@ -111,12 +160,34 @@ export async function prepareVisionImages(images: readonly VisionImageInput[], o
   for (const image of images) {
     try {
       if (Date.now() >= deadline) throw new Error('图片预处理超时，请减少图片数量或检查网络')
-      const { bytes, mime } = await imageBytes(image.dataUrl, options.fetch ?? globalThis.fetch, Math.min(15_000, deadline - Date.now()))
+      let { bytes, mime } = await imageBytes(image.dataUrl, options.fetch ?? globalThis.fetch, Math.min(15_000, deadline - Date.now()))
       const header = headerSize(bytes)
       if (header) checkPixels(header)
       let bitmap = decode(bytes)
-      if (bitmap.isEmpty()) throw new Error('图片无法解码，请使用有效的 PNG、JPEG、WebP 或 GIF 图片')
-      const original = bitmap.getSize()
+      let original = bitmap.isEmpty() ? undefined : bitmap.getSize()
+      let convertedWebp = false
+      if (bitmap.isEmpty() && mime === 'webp') {
+        if (original === undefined && header === undefined) {
+          const converted = await transcodeWebpWithChromium(bytes)
+          original = converted.original
+          bytes = converted.bytes
+          mime = 'png'
+          bitmap = decode(bytes)
+          convertedWebp = true
+        } else {
+          const dimensions = original ?? header!
+          checkPixels(dimensions)
+          const targetSize = fitVisionSize(dimensions.width, dimensions.height, options.patchBudget, options.maxEdge, options.forceScale)
+          const converted = await transcodeWebpWithChromium(bytes, targetSize)
+          original = converted.original
+          bytes = converted.bytes
+          mime = 'png'
+          bitmap = decode(bytes)
+          convertedWebp = true
+          if (targetSize.width !== original.width || targetSize.height !== original.height) logs.push(`${image.label}：WEBP ${original.width}×${original.height} → PNG ${targetSize.width}×${targetSize.height}`)
+        }
+      }
+      if (bitmap.isEmpty() || original === undefined) throw new Error(`检测到 ${mime.toUpperCase()} 文件头，但图片解码失败（${bytes.length} 字节）；文件可能损坏或内容不完整`)
       checkPixels(original)
       let size = fitVisionSize(original.width, original.height, options.patchBudget, options.maxEdge, options.forceScale)
       const resized = size.width !== original.width || size.height !== original.height
@@ -133,8 +204,8 @@ export async function prepareVisionImages(images: readonly VisionImageInput[], o
         }
       }
       if (!output.length || output.length > byteBudget) throw new Error('图片处理后仍超过大小限制，请裁剪关键区域')
-      prepared.push({ ...image, dataUrl: image.dataUrl.startsWith('data:') && output === bytes ? image.dataUrl : `data:image/${outputMime};base64,${output.toString('base64')}` })
-      if (resized || output !== bytes) logs.push(`${image.label}：${original.width}×${original.height} → ${size.width}×${size.height}；估算 ${imagePatchCount(size.width, size.height)} 个图片块`)
+      prepared.push({ ...image, dataUrl: image.dataUrl.startsWith('data:') && output === bytes && !convertedWebp ? image.dataUrl : `data:image/${outputMime};base64,${output.toString('base64')}` })
+      if ((resized || output !== bytes) && !convertedWebp) logs.push(`${image.label}：${original.width}×${original.height} → ${size.width}×${size.height}；估算 ${imagePatchCount(size.width, size.height)} 个图片块`)
       if (size.width / original.width < 0.3 && Math.min(size.width, size.height) < 300) logs.push(`${image.label}为超长图，缩放可能影响小字识别，建议裁剪关键区域后再识别`)
     } catch (error) {
       throw new Error(`${image.label}预处理失败：${error instanceof Error ? error.message : '图片处理失败'}`)

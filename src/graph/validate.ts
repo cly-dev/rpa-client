@@ -79,6 +79,7 @@ function bindingsOf(graph: WorkflowGraph, nodeId: string): ValueBinding[] {
   if (node.config.type === 'type') return [...fromInputs, node.config.text]
   if (node.config.type === 'agent') return []
   if (node.config.type === 'api-request' && node.config.bodyType === 'multipart') return [...fromInputs, ...(node.config.formFields ?? []).map(field => field.value)]
+  if (node.config.type === 'api-request' && node.config.bodyType === 'binary') return [...fromInputs, ...(node.config.file === undefined ? [] : [node.config.file])]
   if (node.config.type === 'condition') return [...fromInputs, node.config.left]
   if (node.config.type === 'image-recognition') return [...fromInputs, node.config.image]
   if (node.config.type === 'list-row-action') return [...fromInputs, node.config.source]
@@ -237,7 +238,10 @@ export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowG
           issues.push({ ...issue('api-request-body-invalid', { nodeId: node.id }), message: '文件表单需要可携带请求体的方法、字段名称和文件来源' })
         }
       }
-      const bodyError = config.bodyType === 'multipart' ? undefined : jsonRequestBodyTemplateError(config.body)
+      if (config.bodyType === 'binary' && (['GET', 'HEAD'].includes(config.method.toUpperCase()) || config.file === undefined || config.file.kind === 'literal' && (config.file.value === '' || config.file.value === null))) {
+        issues.push({ ...issue('api-request-body-invalid', { nodeId: node.id }), message: '文件二进制请求体需要 PUT、POST 或 PATCH 方法，并配置文件变量' })
+      }
+      const bodyError = config.bodyType === 'multipart' || config.bodyType === 'binary' ? undefined : jsonRequestBodyTemplateError(config.body)
       if (bodyError !== undefined) issues.push({ ...issue('api-request-body-invalid', { nodeId: node.id }), message: bodyError })
     }
     if (node.config.type === 'list-row-action') {

@@ -591,8 +591,9 @@ function ApiRequestEditor({ graph, config, onChange }: { graph: WorkflowGraph; c
     <div className="api-form-section"><div className="api-form-heading"><strong>请求体</strong><span>支持变量注入</span></div>
       <label>请求体类型<select aria-label="请求体类型" value={config.bodyType ?? 'raw'} onChange={event => {
         const multipart = event.target.value === 'multipart'
-        patch({ bodyType: multipart ? 'multipart' : 'raw', ...(multipart ? { method: ['GET', 'HEAD'].includes(config.method.toUpperCase()) ? 'POST' : config.method, formFields: config.formFields?.length ? config.formFields : [{ name: 'file', type: 'file', value: { kind: 'literal', value: '' } }] } : {}) })
-      }}><option value="raw">原始请求体 / JSON</option><option value="multipart">文件表单（multipart/form-data）</option></select></label>
+        const binary = event.target.value === 'binary'
+        patch({ bodyType: multipart ? 'multipart' : binary ? 'binary' : 'raw', ...(multipart ? { method: ['GET', 'HEAD'].includes(config.method.toUpperCase()) ? 'POST' : config.method, formFields: config.formFields?.length ? config.formFields : [{ name: 'file', type: 'file', value: { kind: 'literal', value: '' } }] } : {}) })
+      }}><option value="raw">原始请求体 / JSON</option><option value="multipart">文件表单（multipart/form-data）</option><option value="binary">文件二进制（原始字节）</option></select></label>
       {config.bodyType === 'multipart' ? <div className="multipart-form-fields">
         <p className="properties-hint">文件字段请选择完整下载文件变量；普通参数选择“文本”。Content-Type 和边界自动生成，无需手动设置。</p>
         {(config.formFields ?? []).map((field, index) => <section className="multipart-form-field" key={index} aria-label={`表单字段 ${index + 1}`}>
@@ -602,7 +603,7 @@ function ApiRequestEditor({ graph, config, onChange }: { graph: WorkflowGraph; c
           <button type="button" aria-label={`删除表单字段 ${index + 1}`} onClick={() => patch({ formFields: config.formFields!.filter((_, i) => i !== index) })}>删除字段</button>
         </section>)}
         <button type="button" onClick={() => patch({ formFields: [...(config.formFields ?? []), { name: '', type: 'text', value: { kind: 'literal', value: '' } }] })}>＋ 添加表单字段</button>
-      </div> : <RequestBodyEditor graph={graph} nodeId={nodeId} subflowVariableNames={subflowVariableNames} value={config.body} method={config.method} onChange={body => { patch({ body }) }} />}
+      </div> : config.bodyType === 'binary' ? <><BindingField graph={graph} nodeId={nodeId} label="文件变量" binding={config.file ?? { kind: 'literal', value: '' }} onChange={file => patch({ file })} /><p className="properties-hint">请求将发送文件原始字节，不会转换成 Base64 或 multipart。请在请求头中设置文件 MIME 类型。</p></> : <RequestBodyEditor graph={graph} nodeId={nodeId} subflowVariableNames={subflowVariableNames} value={config.body} method={config.method} onChange={body => { patch({ body }) }} />}
     </div>
     <div className="api-form-section"><div className="api-form-heading"><strong>响应输出</strong><span>主变量 + 多个字段变量</span></div>
       <div className="api-listen-grid"><label>响应类型<select value={config.responseType} onChange={event => { patch({ responseType: event.target.value === 'text' ? 'text' : 'json' }) }}><option value="json">JSON</option><option value="text">文本</option></select></label><label>主变量 JSON 路径<input value={config.jsonPath} onChange={event => { patch({ jsonPath: event.target.value }) }} placeholder="留空保留整个响应，例如 data.records" /></label></div>

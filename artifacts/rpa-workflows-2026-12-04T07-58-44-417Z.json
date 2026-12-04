@@ -1,0 +1,329 @@
+{
+  "format": "rpa-workflow-package",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-04T07:58:44.405Z",
+  "roots": [
+    {
+      "sourceId": "wf_67ff4e1c",
+      "sourceVersion": 1
+    }
+  ],
+  "workflows": [
+    {
+      "sourceId": "wf_67ff4e1c",
+      "sourceVersion": 1,
+      "name": "申请凭证并上传文件到 S3",
+      "kind": "main",
+      "graph": {
+        "workflowId": "wf_67ff4e1c",
+        "name": "申请凭证并上传文件到 S3",
+        "version": 1,
+        "entryNodeId": "start",
+        "nodes": [
+          {
+            "id": "start",
+            "name": "开始",
+            "type": "start",
+            "config": {
+              "url": "http://127.0.0.1:8877",
+              "type": "start"
+            },
+            "position": {
+              "x": 80,
+              "y": 180
+            },
+            "execution": {
+              "onError": "fail-run",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "download-source-file",
+            "name": "下载源文件",
+            "type": "file-download",
+            "config": {
+              "type": "file-download",
+              "selector": "#download-txt",
+              "maxSizeMb": 100,
+              "timeoutMs": 60000,
+              "outputMode": "produce",
+              "outputName": "downloadedFile",
+              "updateVariable": ""
+            },
+            "position": {
+              "x": 350,
+              "y": 180
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 61000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "parse-file-metadata",
+            "name": "解析文件信息",
+            "type": "code",
+            "config": {
+              "code": "const name = String(input.file.fileName || '');\nconst dot = name.lastIndexOf('.');\nconst fileSuffix = dot >= 0 ? name.slice(dot) : '';\nconst mimeType = String(input.file.mimeType || 'application/octet-stream');\nreturn { fileSuffix, mimeType, fileType: 'OTHER' };",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "file",
+                  "binding": {
+                    "kind": "variable",
+                    "name": "downloadedFile"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "fileSuffix",
+                  "valueType": "string",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "mimeType",
+                  "valueType": "string",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                },
+                {
+                  "name": "fileType",
+                  "valueType": "string",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                }
+              ],
+              "outputMode": "produce",
+              "outputName": "fileMetadata",
+              "updateVariable": ""
+            },
+            "position": {
+              "x": 600,
+              "y": 180
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 5000,
+              "maxAttempts": 1
+            }
+          },
+          {
+            "id": "request-upload-ticket",
+            "name": "申请上传凭证",
+            "type": "api-request",
+            "config": {
+              "url": "https://admin.a-premium-test.com/infra/seller/file/address",
+              "body": "",
+              "type": "api-request",
+              "fields": [
+                {
+                  "name": "uploadTicket",
+                  "path": "uploadTicket"
+                }
+              ],
+              "method": "GET",
+              "headers": [],
+              "jsonPath": "",
+              "timeoutMs": 30000,
+              "outputMode": "produce",
+              "outputName": "ticketResponse",
+              "queryParams": [
+                {
+                  "name": "fileSuffix",
+                  "value": "{{outputs.parse-file-metadata.fileSuffix}}"
+                },
+                {
+                  "name": "fileType",
+                  "value": "{{outputs.parse-file-metadata.fileType}}"
+                },
+                {
+                  "name": "shopId",
+                  "value": "{{inputs.shopId}}"
+                }
+              ],
+              "responseType": "json",
+              "rawOutputName": "",
+              "updateVariable": ""
+            },
+            "position": {
+              "x": 880,
+              "y": 180
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "put-file-to-s3",
+            "name": "二进制上传到 S3",
+            "type": "api-request",
+            "config": {
+              "url": "{{outputs.request-upload-ticket.uploadTicket}}",
+              "body": "",
+              "file": {
+                "kind": "node-output",
+                "port": "downloadedFile",
+                "nodeId": "download-source-file"
+              },
+              "type": "api-request",
+              "fields": [],
+              "method": "PUT",
+              "headers": [
+                {
+                  "name": "Content-Type",
+                  "value": "{{outputs.parse-file-metadata.mimeType}}"
+                }
+              ],
+              "bodyType": "binary",
+              "jsonPath": "",
+              "timeoutMs": 120000,
+              "outputMode": "produce",
+              "outputName": "uploadResponse",
+              "queryParams": [],
+              "responseType": "text",
+              "rawOutputName": "",
+              "updateVariable": ""
+            },
+            "position": {
+              "x": 1160,
+              "y": 180
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 120000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "make-file-url",
+            "name": "生成最终文件地址",
+            "type": "code",
+            "config": {
+              "code": "const match = /^https?:\\/\\/[^/]+[^?#]*/.exec(input.uploadTicket);\nif (!match) throw new Error('上传凭证不是有效 URL');\nreturn { fileUrl: match[0] };",
+              "type": "code",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "uploadTicket",
+                  "binding": {
+                    "kind": "node-output",
+                    "port": "uploadTicket",
+                    "nodeId": "request-upload-ticket"
+                  }
+                }
+              ],
+              "preset": "custom",
+              "outputs": [
+                {
+                  "name": "fileUrl",
+                  "valueType": "string",
+                  "outputMode": "produce",
+                  "updateVariable": ""
+                }
+              ],
+              "outputMode": "produce",
+              "outputName": "fileUrl",
+              "updateVariable": ""
+            },
+            "position": {
+              "x": 1440,
+              "y": 180
+            },
+            "execution": {
+              "onError": "human-handoff",
+              "timeoutMs": 5000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          },
+          {
+            "id": "end",
+            "name": "结束",
+            "type": "end",
+            "config": {
+              "type": "end"
+            },
+            "position": {
+              "x": 1700,
+              "y": 180
+            },
+            "execution": {
+              "onError": "fail-run",
+              "timeoutMs": 30000,
+              "maxAttempts": 1
+            },
+            "inputBindings": {}
+          }
+        ],
+        "edges": [
+          {
+            "id": "edge-start-download",
+            "sourcePort": "default",
+            "sourceNodeId": "start",
+            "targetNodeId": "download-source-file"
+          },
+          {
+            "id": "edge-download-metadata",
+            "sourcePort": "default",
+            "sourceNodeId": "download-source-file",
+            "targetNodeId": "parse-file-metadata"
+          },
+          {
+            "id": "edge-metadata-ticket",
+            "sourcePort": "default",
+            "sourceNodeId": "parse-file-metadata",
+            "targetNodeId": "request-upload-ticket"
+          },
+          {
+            "id": "edge-ticket-put",
+            "sourcePort": "default",
+            "sourceNodeId": "request-upload-ticket",
+            "targetNodeId": "put-file-to-s3"
+          },
+          {
+            "id": "edge-put-url",
+            "sourcePort": "default",
+            "sourceNodeId": "put-file-to-s3",
+            "targetNodeId": "make-file-url"
+          },
+          {
+            "id": "edge-url-end",
+            "sourcePort": "default",
+            "sourceNodeId": "make-file-url",
+            "targetNodeId": "end"
+          }
+        ],
+        "context": {
+          "inputs": [
+            {
+              "name": "shopId",
+              "type": "string",
+              "secret": false,
+              "required": true,
+              "description": "",
+              "defaultValue": "2022"
+            }
+          ],
+          "variables": []
+        },
+        "llm": null
+      }
+    }
+  ]
+}

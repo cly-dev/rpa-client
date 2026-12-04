@@ -1,5 +1,6 @@
 import { prepareVisionImages, isVisionImageLimitError } from './vision-image-preparation.ts'
 import { openAsBlob } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { workflowFiles } from './workflow-files.ts'
 import { capturePageFile } from './page-file-download.ts'
 import { typeRichContent } from './rich-input.ts'
@@ -676,7 +677,7 @@ async function requestApiDirect(config: ApiRequestOptions, baseUrl = ''): Promis
   const headers = Object.fromEntries((config.headers ?? []).map(item => [item.name, item.value]))
   const signal = config.signal ? AbortSignal.any([config.signal, AbortSignal.timeout(config.timeoutMs)]) : AbortSignal.timeout(config.timeoutMs)
   signal.throwIfAborted()
-  let body: string | FormData | undefined
+  let body: string | Uint8Array | FormData | undefined
   if (config.bodyType === 'multipart') {
     if (['GET', 'HEAD'].includes(config.method.toUpperCase()) || !config.formFields?.length) throw new Error('文件表单需要支持请求体的方法和表单字段')
     // fetch creates its own boundary. A manually configured Content-Type/Length would corrupt the upload.
@@ -692,6 +693,12 @@ async function requestApiDirect(config: ApiRequestOptions, baseUrl = ''): Promis
     }
     signal.throwIfAborted()
     body = form
+  } else if (config.bodyType === 'binary') {
+    if (['GET', 'HEAD'].includes(config.method.toUpperCase())) throw new Error('文件二进制请求体不支持 GET 或 HEAD')
+    if (config.file === undefined) throw new Error('二进制请求体缺少文件变量')
+    const { path, file } = await workflowFiles.resolve(config.file)
+    if (!Object.keys(headers).some(name => name.toLowerCase() === 'content-type') && file.mimeType) headers['content-type'] = file.mimeType
+    body = await readFile(path)
   } else if (config.body.trim() !== '' && !['GET', 'HEAD'].includes(config.method.toUpperCase())) {
     body = config.body
     let parsed: unknown

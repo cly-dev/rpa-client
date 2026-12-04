@@ -125,7 +125,7 @@ export interface BrowserDriver {
   onUrlChange?(listener: (url: string) => void): () => void
   currentTitle?(): Promise<string>
   waitForResponse?(config: { urlPattern: string; matchMode: 'contains' | 'equals' | 'regex'; method: string; responseType: 'json' | 'text'; requestParams?: readonly { name: string; value: string }[]; timeoutMs: number }): Promise<{ data: import('@graph/types.ts').JsonValue; url: string; method: string; status: number }>
-  requestApi?(config: { url: string; method: string; queryParams?: readonly { name: string; value: string }[]; headers?: readonly { name: string; value: string }[]; body: string; bodyType?: 'raw' | 'multipart'; formFields?: readonly ResolvedApiFormField[]; signal?: AbortSignal; responseType: 'json' | 'text'; timeoutMs: number }): Promise<{ data: import('@graph/types.ts').JsonValue; url: string; status: number }>
+  requestApi?(config: { url: string; method: string; queryParams?: readonly { name: string; value: string }[]; headers?: readonly { name: string; value: string }[]; body: string; bodyType?: 'raw' | 'multipart' | 'binary'; formFields?: readonly ResolvedApiFormField[]; file?: WorkflowFileReference; signal?: AbortSignal; responseType: 'json' | 'text'; timeoutMs: number }): Promise<{ data: import('@graph/types.ts').JsonValue; url: string; status: number }>
 }
 
 export interface BrowserRunOptions {
@@ -551,6 +551,7 @@ async function liveStep(
       const queryParams = resolvePairs(config.queryParams)
       const visibleQuery = queryParams.map(item => ({ name: item.name, value: SENSITIVE_LOG_KEY.test(item.name) ? '******' : item.value }))
       const multipart = config.bodyType === 'multipart'
+      const binary = config.bodyType === 'binary'
       const formFields: ResolvedApiFormField[] | undefined = multipart ? (config.formFields ?? []).map(field => {
         const bound = resolveBindingInContext(field.value, context)
         const value = typeof bound === 'string' ? resolveExpression(bound, context) : bound
@@ -561,14 +562,22 @@ async function liveStep(
         }
         return { name: field.name, type: 'text', value: asText(value) }
       }) : undefined
+      let binaryFile: WorkflowFileReference | undefined
+      if (binary) {
+        const resolved = resolveBindingInContext(config.file ?? { kind: 'literal', value: '' }, context)
+        if (!isWorkflowFile(resolved)) throw new Error('二进制请求体需要选择完整的文件变量')
+        binaryFile = resolved
+        if (['GET', 'HEAD'].includes(config.method.toUpperCase())) throw new Error('文件二进制请求体不支持 GET 或 HEAD')
+      }
       if (multipart && (['GET', 'HEAD'].includes(config.method.toUpperCase()) || !formFields?.length)) throw new Error('文件表单需要 POST、PUT、PATCH 等方法并配置表单字段')
-      const bodyPreview = multipart ? '' : resolveRequestBodyPreview(config.body, context)
-      const sentBody = !['GET', 'HEAD'].includes(config.method.toUpperCase()) && bodyPreview.trim() !== ''
+      const bodyPreview = multipart || binary ? '' : resolveRequestBodyPreview(config.body, context)
+      const sentBody = binary || (!['GET', 'HEAD'].includes(config.method.toUpperCase()) && bodyPreview.trim() !== '')
       trace(`请求接口：${config.method} ${redactLogUrl(url)}`)
       trace(`请求参数（Query）：${visibleQuery.length === 0 ? '（无）' : formatLogValue(JSON.stringify(visibleQuery))}`)
-      if (multipart) trace(`请求参数（文件表单）：${formFields?.map(field => `${field.name}（${field.type === 'file' ? `文件：${field.file.fileName}` : '文本'}）`).join('、')}`)
+      if (binary) trace(`请求体：文件二进制「${binaryFile!.fileName}」· ${binaryFile!.size} 字节 · ${binaryFile!.mimeType}`)
+      else if (multipart) trace(`请求参数（文件表单）：${formFields?.map(field => `${field.name}（${field.type === 'file' ? `文件：${field.file.fileName}` : '文本'}）`).join('、')}`)
       else trace(`请求参数（Body）：${sentBody ? `\n${formatLogValue(bodyPreview, 12_000)}` : '（未发送）'}`)
-      const request = { url, method: config.method, queryParams, headers: resolvePairs(config.headers), body: multipart ? '' : resolveRequestBody(config.body, context), ...(multipart ? { bodyType: 'multipart' as const, formFields } : {}), responseType: config.responseType, timeoutMs: config.timeoutMs }
+      const request = { url, method: config.method, queryParams, headers: resolvePairs(config.headers), body: multipart || binary ? '' : resolveRequestBody(config.body, context), ...(multipart ? { bodyType: 'multipart' as const, formFields } : {}), ...(binaryFile === undefined ? {} : { bodyType: 'binary' as const, file: binaryFile }), responseType: config.responseType, timeoutMs: config.timeoutMs }
       let response: Awaited<ReturnType<NonNullable<BrowserDriver['requestApi']>>>
       try { response = await driver.requestApi!(request) }
       catch (error) {
