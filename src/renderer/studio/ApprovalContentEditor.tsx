@@ -25,7 +25,7 @@ function EditorIcon({ name }: { name: ReviewIcon }): ReactNode {
   }
   return <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
 }
-function RichEditor({ initial, onChange, disabled }: { initial: string; onChange: (html: string) => void; disabled: boolean }): ReactNode {
+export function RichEditor({ initial, onChange, disabled, label = '审核内容' }: { initial: string; onChange: (html: string) => void; disabled: boolean; label?: string }): ReactNode {
   const root = useRef<HTMLDivElement>(null)
   const editor = useRef<Squire>()
   const interacted = useRef(false)
@@ -85,7 +85,7 @@ function RichEditor({ initial, onChange, disabled }: { initial: string; onChange
       <div className="review-tool-group review-history-tools">{button('undo', '撤销', e => { e.undo() })}{button('redo', '重做', e => { e.redo() })}</div>
     </div>
     {link !== undefined ? <div className="review-link-entry"><span>链接地址</span><div><input aria-label="链接地址" autoFocus value={link} onKeyDown={event => { if (event.key === 'Escape') setLink(undefined) }} onChange={event => setLink(event.target.value)} placeholder="https://example.com" /><button type="button" disabled={!/^https?:\/\//i.test(link)} onClick={() => { action(e => { if (linkRange.current) e.setSelection(linkRange.current); e.makeLink(link) }); setLink(undefined) }}>插入链接</button><button type="button" className="review-link-cancel" onClick={() => setLink(undefined)}>取消</button></div></div> : null}
-    <div ref={root} className="review-rich-body" role="textbox" aria-label="审核内容" aria-multiline="true" data-placeholder="输入或粘贴需要审核的内容…" />
+    <div ref={root} className="review-rich-body" role="textbox" aria-label={label} aria-multiline="true" data-placeholder="输入或粘贴内容…" />
   </div>
 }
 

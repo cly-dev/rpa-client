@@ -43,10 +43,19 @@ function parseOptionalBinding(value: unknown, path: string, fallback: ValueBindi
   return value === undefined ? fallback : parseBinding(value, path)
 }
 
-function parseConfig(type: NodeType, value: unknown, path: string): NodeConfig {
+function parseConfig(type: NodeType, value: unknown, path: string, depth = 0): NodeConfig {
   if (!isRecord(value)) throw new Error(`${path} 必须是对象`)
   const empty = { kind: 'literal' as const, value: '' }
   switch (type) {
+    case 'parallel-tasks':
+      return { type, outputName: typeof value.outputName === 'string' ? value.outputName : 'parallelResults', tasks: Array.isArray(value.tasks) ? value.tasks.map((task, index) => {
+        if (!isRecord(task)) throw new Error(`${path}.tasks[${index}] 必须是对象`)
+        const nested=task.graph===undefined?undefined:parseWorkflow(task.graph,depth+1)
+        if(nested&&!nested.ok)throw new Error(nested.error)
+        return { graph:nested?.ok?nested.graph:undefined, id: asString(task.id, `${path}.tasks[${index}].id`), name: typeof task.name === 'string' ? task.name : '', workflowId: typeof task.workflowId === 'string' ? task.workflowId : '', workflowVersion: typeof task.workflowVersion === 'number' ? task.workflowVersion : undefined,
+          inputMappings: Array.isArray(task.inputMappings) ? task.inputMappings.filter(isRecord).map(item => ({ inputName: typeof item.inputName === 'string' ? item.inputName : '', source: parseOptionalBinding(item.source, `${path}.tasks.inputMappings.source`, empty) })) : [],
+          outputMappings: Array.isArray(task.outputMappings) ? task.outputMappings.filter(isRecord).map(item => ({ name: typeof item.name === 'string' ? item.name : '', variable: typeof item.variable === 'string' ? item.variable : '' })) : [] }
+      }) : [] }
     case 'start':
       return { type: 'start', url: typeof value.url === 'string' ? value.url : '' }
     case 'page-action':
@@ -80,8 +89,10 @@ function parseConfig(type: NodeType, value: unknown, path: string): NodeConfig {
       }
     case 'api-listen':
       return { type: 'api-listen', urlPattern: typeof value.urlPattern === 'string' ? value.urlPattern : '', matchMode: value.matchMode === 'equals' || value.matchMode === 'regex' ? value.matchMode : 'contains', method: typeof value.method === 'string' ? value.method : 'ANY', responseType: value.responseType === 'text' ? 'text' : 'json', jsonPath: typeof value.jsonPath === 'string' ? value.jsonPath : '', outputName: typeof value.outputName === 'string' && value.outputName.trim() !== '' ? value.outputName : 'tableData', outputMode: parseOutputMode(value.outputMode), updateVariable: typeof value.updateVariable === 'string' ? value.updateVariable : '', rawOutputName: typeof value.rawOutputName === 'string' ? value.rawOutputName : 'responseData', fields: Array.isArray(value.fields) ? value.fields.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.path === 'string').map(item => ({ name: item.name as string, path: item.path as string })) : [], requestParams: Array.isArray(value.requestParams) ? value.requestParams.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.value === 'string').map(item => ({ name: item.name as string, value: item.value as string })) : [], timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : 10000 }
+    case 'file-download':
+      return { type, selector: typeof value.selector === 'string' ? value.selector : '', timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : 60000, maxSizeMb: typeof value.maxSizeMb === 'number' ? value.maxSizeMb : 100, outputName: typeof value.outputName === 'string' ? value.outputName : 'downloadedFile', outputMode: parseOutputMode(value.outputMode), updateVariable: typeof value.updateVariable === 'string' ? value.updateVariable : '' }
     case 'api-request':
-      return { type: 'api-request', url: typeof value.url === 'string' ? value.url : '', method: typeof value.method === 'string' ? value.method : 'GET', queryParams: Array.isArray(value.queryParams) ? value.queryParams.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.value === 'string').map(item => ({ name: item.name as string, value: item.value as string })) : [], headers: Array.isArray(value.headers) ? value.headers.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.value === 'string').map(item => ({ name: item.name as string, value: item.value as string })) : [], body: typeof value.body === 'string' ? value.body : '', responseType: value.responseType === 'text' ? 'text' : 'json', jsonPath: typeof value.jsonPath === 'string' ? value.jsonPath : '', outputName: typeof value.outputName === 'string' && value.outputName.trim() !== '' ? value.outputName : 'responseData', outputMode: parseOutputMode(value.outputMode), updateVariable: typeof value.updateVariable === 'string' ? value.updateVariable : '', rawOutputName: typeof value.rawOutputName === 'string' ? value.rawOutputName : 'rawResponseData', fields: Array.isArray(value.fields) ? value.fields.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.path === 'string').map(item => ({ name: item.name as string, path: item.path as string })) : [], timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : 15000 }
+      return { type: 'api-request', url: typeof value.url === 'string' ? value.url : '', method: typeof value.method === 'string' ? value.method : 'GET', queryParams: Array.isArray(value.queryParams) ? value.queryParams.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.value === 'string').map(item => ({ name: item.name as string, value: item.value as string })) : [], headers: Array.isArray(value.headers) ? value.headers.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.value === 'string').map(item => ({ name: item.name as string, value: item.value as string })) : [], body: typeof value.body === 'string' ? value.body : '', bodyType: value.bodyType === 'multipart' ? 'multipart' : undefined, formFields: Array.isArray(value.formFields) ? value.formFields.filter(isRecord).map((field, index) => ({ name: typeof field.name === 'string' ? field.name : '', type: field.type === 'file' ? 'file' as const : 'text' as const, value: parseOptionalBinding(field.value, `${path}.formFields[${index}].value`, empty) })) : undefined, responseType: value.responseType === 'text' ? 'text' : 'json', jsonPath: typeof value.jsonPath === 'string' ? value.jsonPath : '', outputName: typeof value.outputName === 'string' && value.outputName.trim() !== '' ? value.outputName : 'responseData', outputMode: parseOutputMode(value.outputMode), updateVariable: typeof value.updateVariable === 'string' ? value.updateVariable : '', rawOutputName: typeof value.rawOutputName === 'string' ? value.rawOutputName : 'rawResponseData', fields: Array.isArray(value.fields) ? value.fields.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.path === 'string').map(item => ({ name: item.name as string, path: item.path as string })) : [], timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : 15000 }
     case 'for-each':
       return { type: 'for-each', collection: parseOptionalBinding(value.collection, `${path}.collection`, empty), condition: typeof value.condition === 'string' ? value.condition : '', conditionClauses: Array.isArray(value.conditionClauses) ? value.conditionClauses as import('./types.ts').LoopConditionClause[] : undefined, conditionLogic: value.conditionLogic === 'or' ? 'or' : 'and', itemVar: typeof value.itemVar === 'string' ? value.itemVar : 'item', indexVar: typeof value.indexVar === 'string' ? value.indexVar : 'index', declaredVariables: Array.isArray(value.declaredVariables) ? value.declaredVariables.filter((item): item is string => typeof item === 'string') : [], maxItems: typeof value.maxItems === 'number' ? value.maxItems : 100, retryCount: typeof value.retryCount === 'number' ? value.retryCount : 2, onItemError: value.onItemError === 'stop' ? 'stop' : 'skip' }
     case 'open-page':
@@ -162,8 +173,9 @@ function parseConfig(type: NodeType, value: unknown, path: string): NodeConfig {
  * @param value - parsed JSON value.
  * @returns the graph or a user-facing error.
  */
-export function parseWorkflow(value: unknown): ParseResult {
+export function parseWorkflow(value: unknown, depth = 0): ParseResult {
   try {
+    if (depth > 10) throw new Error('任务节点嵌套不能超过 10 层')
     if (!isRecord(value)) throw new Error('根对象无效')
     if (!Array.isArray(value.nodes) || !Array.isArray(value.edges)) throw new Error('nodes / edges 必须是数组')
     const nodes = value.nodes.map((raw, index) => {
@@ -186,13 +198,14 @@ export function parseWorkflow(value: unknown): ParseResult {
         name: asString(raw.name, `nodes[${index}].name`),
         position: { x: asNumber(position.x, `nodes[${index}].position.x`), y: asNumber(position.y, `nodes[${index}].position.y`) },
         inputBindings,
-        config: parseConfig(type, raw.config, `nodes[${index}].config`),
+        config: parseConfig(type, raw.config, `nodes[${index}].config`, depth),
         execution: {
           timeoutMs: typeof execution.timeoutMs === 'number' ? execution.timeoutMs : 30_000,
           maxAttempts: typeof execution.maxAttempts === 'number' ? execution.maxAttempts : 1,
           onError: execution.onError === 'fail-run' ? 'fail-run' as const : 'human-handoff' as const,
         },
         notifications: notificationsRaw !== undefined ? {
+          summary: notificationsRaw.summary === true ? true : undefined,
           enabled: typeof notificationsRaw.enabled === 'boolean' ? notificationsRaw.enabled : undefined,
           onSuccess: notificationsRaw.onSuccess === true,
           onFailure: notificationsRaw.onFailure === true,

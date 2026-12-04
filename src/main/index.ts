@@ -1,3 +1,4 @@
+import { workflowFiles } from '@runner/workflow-files.ts'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { hostname } from 'node:os'
@@ -61,6 +62,10 @@ function createWindow(): void {
 }
 
 app.whenReady().then(() => {
+  void workflowFiles.prune().catch(() => undefined)
+  const fileMaintenance = setInterval(() => { void workflowFiles.prune().catch(() => undefined) }, 60 * 60 * 1000)
+  fileMaintenance.unref()
+  app.once('before-quit', () => clearInterval(fileMaintenance))
   const serviceTokens = new WeakMap<object, string>()
   ipcMain.handle('auth:set-token', (event, raw: unknown) => {
     if (raw === undefined) { serviceTokens.delete(event.sender); return { ok: true } }
@@ -277,7 +282,7 @@ app.whenReady().then(() => {
       const opened = await openPlaywrightSession({ headless, packaged: app.isPackaged })
       session = opened
       return opened
-    }, reuseCurrentPage ? session : undefined)
+    }, reuseCurrentPage ? session : undefined, runController?.signal)
     const driver = lazy.driver
     if (!headless) {
       clearPageEnvironmentListener()

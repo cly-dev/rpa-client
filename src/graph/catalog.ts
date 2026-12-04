@@ -1,3 +1,4 @@
+import { emptyTaskGraph } from './parallel-structure.ts'
 import { DEFAULT_AGENT_PROMPT, DEFAULT_EXECUTION, type JsonValue, type NodeConfig, type NodeType, type ValueBinding } from './types.ts'
 import { DEFAULT_IMAGE_RECOGNITION_MAX_IMAGES } from './image-recognition-limits.ts'
 
@@ -26,6 +27,10 @@ export interface NodeDefinition {
 const DEFAULT_FLOW: readonly FlowOutput[] = [{ name: 'default', label: '下一步' }]
 
 export const NODE_CATALOG: Record<NodeType, NodeDefinition> = {
+  'parallel-tasks': {
+    type: 'parallel-tasks', title: '并行任务', description: '把节点放入不同任务，同时执行，全部完成后继续', kind: 'action', acceptsIncoming: true, palette: true,
+    flowOutputs: DEFAULT_FLOW, dataInputs: [], dataOutputs: [{ name: 'parallelResults', label: '任务结果' }],
+  },
   start: {
     type: 'start',
     title: '开始',
@@ -49,8 +54,12 @@ export const NODE_CATALOG: Record<NodeType, NodeDefinition> = {
     type: 'api-listen', title: '接口监听', description: '等待并提取页面接口响应', kind: 'action', acceptsIncoming: true, palette: true,
     flowOutputs: DEFAULT_FLOW, dataInputs: [], dataOutputs: [{ name: 'data', label: '接口数据' }],
   },
+  'file-download': {
+    type: 'file-download', title: '文件下载', description: '点击页面按钮，等待文件下载完成并保存为变量', kind: 'action', acceptsIncoming: true, palette: true,
+    flowOutputs: DEFAULT_FLOW, dataInputs: [], dataOutputs: [{ name: 'downloadedFile', label: '下载文件' }],
+  },
   'api-request': {
-    type: 'api-request', title: '接口请求', description: '主动调用接口并保存响应', kind: 'action', acceptsIncoming: true, palette: true,
+    type: 'api-request', title: '接口请求', description: '主动调用接口，支持 JSON 和文件上传', kind: 'action', acceptsIncoming: true, palette: true,
     flowOutputs: DEFAULT_FLOW, dataInputs: [], dataOutputs: [{ name: 'data', label: '接口数据' }],
   },
   'for-each': {
@@ -230,6 +239,8 @@ export function defaultBindings(type: NodeType): Record<string, ValueBinding> {
 
 export function defaultConfig(type: NodeType): NodeConfig {
   switch (type) {
+    case 'parallel-tasks':
+      return { type, outputName: 'parallelResults', tasks: [1, 2].map(index => { const id=newId('task'), name=`任务 ${index}`; return {id,name,graph:emptyTaskGraph(id,name),workflowId:'',inputMappings:[],outputMappings:[]} }) }
     case 'start':
       return { type: 'start', url: 'https://example.com' }
     case 'page-action':
@@ -238,6 +249,8 @@ export function defaultConfig(type: NodeType): NodeConfig {
       return { type: 'list-row-action', source: literalBinding([]), sourcePath: '', containerSelector: '', rowSelectorMode: 'css', rowSelector: '', actionRowOffset: 0, matchFields: [{ selectorMode: 'css', rowSelector: '', dataPath: '', matchMode: 'exact', readMode: 'text', trim: true, ignoreCase: false }], matchedActions: [{ type: 'type', selector: '', value: '', dataPath: '', inputMode: 'replace' }], unmatchedMode: 'keep', deleteSelector: '', confirmSelector: '', waitAfterDeleteMs: 300, maxDeleteCount: 20, missingMatchAction: 'stop', duplicateMatchAction: 'all', emptySourceAction: 'stop', outputName: 'listOperationResult' }
     case 'api-listen':
       return { type: 'api-listen', urlPattern: '', matchMode: 'contains', method: 'ANY', responseType: 'json', jsonPath: 'data.records', outputName: 'tableData', rawOutputName: 'responseData', fields: [], requestParams: [], timeoutMs: 10000 }
+    case 'file-download':
+      return { type, selector: '', timeoutMs: 60000, maxSizeMb: 100, outputName: 'downloadedFile' }
     case 'api-request':
       return { type: 'api-request', url: '', method: 'GET', queryParams: [], headers: [], body: '', responseType: 'json', jsonPath: '', outputName: 'responseData', rawOutputName: 'rawResponseData', fields: [], timeoutMs: 15000 }
     case 'for-each':

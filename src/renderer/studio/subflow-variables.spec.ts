@@ -1,3 +1,4 @@
+import { sharedSubflowGraphs } from './subflow-variables.ts'
 import { describe, expect, it } from 'vitest'
 import { createEdge, createNode } from '@graph/mutate.ts'
 import type { WorkflowGraph } from '@graph/types.ts'
@@ -22,4 +23,11 @@ describe('availableSubflowVariableNames', () => {
     expect(availableSubflowVariableNames(parent, [child, nested], after.id)).toEqual(expect.arrayContaining(['token', 'orderId', 'payment', 'paymentTime', 'checkedReply', 'checkedReply.content', 'checkedReply.plainText']))
     expect(availableSubflowVariableNames({ ...parent, edges: parent.edges.slice(0, 1) }, [child, nested], after.id)).toEqual([])
   })
+})
+
+it('does not expose private task dependencies as shared subflow variables', () => {
+  const child:WorkflowGraph={workflowId:'private',name:'Private',version:1,entryNodeId:'s',nodes:[],edges:[],context:{inputs:[],variables:[{name:'privateValue',type:'string'}]}}
+  const node={...createNode('parallel-tasks',{x:0,y:0}),config:{type:'parallel-tasks' as const,outputName:'results',tasks:[{id:'task',name:'Task',workflowId:'private',workflowVersion:1,inputMappings:[],outputMappings:[]}]}}
+  const root:WorkflowGraph={workflowId:'root',name:'Root',version:1,entryNodeId:node.id,nodes:[node],edges:[]}
+  expect(sharedSubflowGraphs(root,[child])).toEqual([])
 })

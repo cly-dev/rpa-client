@@ -1,0 +1,900 @@
+{
+  "llm": null,
+  "name": "判断车型适配性 + 推荐商品",
+  "edges": [
+    {
+      "id": "edge_e7ee5532",
+      "sourcePort": "default",
+      "sourceNodeId": "start_da2295c2",
+      "targetNodeId": "code_4ccd7652"
+    },
+    {
+      "id": "edge_5c551bd1",
+      "sourcePort": "default",
+      "sourceNodeId": "set-variable_48db7972",
+      "targetNodeId": "set-variable_a6da4196"
+    },
+    {
+      "id": "edge_de0dd85c",
+      "sourcePort": "default",
+      "sourceNodeId": "api-request_05815ca9",
+      "targetNodeId": "code_7628758c"
+    },
+    {
+      "id": "edge_79c851ee",
+      "sourcePort": "default",
+      "sourceNodeId": "code_7628758c",
+      "targetNodeId": "continue-loop_1e04e09e"
+    },
+    {
+      "id": "edge_9d88752d",
+      "sourcePort": "body",
+      "sourceNodeId": "for-each_e6234140",
+      "targetNodeId": "api-request_53f662be"
+    },
+    {
+      "id": "edge_74f09518",
+      "sourcePort": "default",
+      "sourceNodeId": "set-variable_a6da4196",
+      "targetNodeId": "for-each_e6234140"
+    },
+    {
+      "id": "edge_285e0c70",
+      "sourcePort": "done",
+      "sourceNodeId": "for-each_e6234140",
+      "targetNodeId": "end_940e9e3e"
+    },
+    {
+      "id": "edge_c193ada9",
+      "sourcePort": "default",
+      "sourceNodeId": "code_4ccd7652",
+      "targetNodeId": "set-variable_48db7972"
+    },
+    {
+      "id": "edge_095e8a3c",
+      "sourcePort": "case-1",
+      "sourceNodeId": "switch_7a74acb3",
+      "targetNodeId": "code_3f5b24df"
+    },
+    {
+      "id": "edge_516752cf",
+      "sourcePort": "else",
+      "sourceNodeId": "switch_7a74acb3",
+      "targetNodeId": "code_698df121"
+    },
+    {
+      "id": "edge_5cd79ff1",
+      "sourcePort": "default",
+      "sourceNodeId": "code_698df121",
+      "targetNodeId": "continue-loop_1e04e09e"
+    },
+    {
+      "id": "edge_2012ddb7",
+      "sourcePort": "case-2",
+      "sourceNodeId": "switch_7a74acb3",
+      "targetNodeId": "code_f06d84cf"
+    },
+    {
+      "id": "edge_4e4cdd6a",
+      "sourcePort": "default",
+      "sourceNodeId": "code_f06d84cf",
+      "targetNodeId": "continue-loop_1e04e09e"
+    },
+    {
+      "id": "edge_6ffd878c",
+      "sourcePort": "default",
+      "sourceNodeId": "api-request_53f662be",
+      "targetNodeId": "code_0c3141e0"
+    },
+    {
+      "id": "edge_89b1e808",
+      "sourcePort": "default",
+      "sourceNodeId": "code_3f5b24df",
+      "targetNodeId": "api-request_05815ca9"
+    },
+    {
+      "id": "edge_9837db36",
+      "sourcePort": "default",
+      "sourceNodeId": "code_0c3141e0",
+      "targetNodeId": "switch_7a74acb3"
+    },
+    {
+      "id": "edge_7368db7d",
+      "sourcePort": "case-0",
+      "sourceNodeId": "switch_7a74acb3",
+      "targetNodeId": "condition_9c3c6c06"
+    },
+    {
+      "id": "edge_41f11845",
+      "sourcePort": "else",
+      "sourceNodeId": "condition_9c3c6c06",
+      "targetNodeId": "code_f06d84cf"
+    },
+    {
+      "id": "edge_9a770a2e",
+      "sourcePort": "matched",
+      "sourceNodeId": "condition_9c3c6c06",
+      "targetNodeId": "agent_b9c9457d"
+    },
+    {
+      "id": "edge_f7312a8e",
+      "sourcePort": "default",
+      "sourceNodeId": "agent_b9c9457d",
+      "targetNodeId": "condition_ac12b4ba"
+    },
+    {
+      "id": "edge_d2eb6e35",
+      "sourcePort": "matched",
+      "sourceNodeId": "condition_ac12b4ba",
+      "targetNodeId": "code_f06d84cf"
+    },
+    {
+      "id": "edge_3fdc8a65",
+      "sourcePort": "else",
+      "sourceNodeId": "condition_ac12b4ba",
+      "targetNodeId": "code_3f5b24df"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "start_da2295c2",
+      "name": "开始",
+      "type": "start",
+      "config": {
+        "url": "",
+        "type": "start"
+      },
+      "position": {
+        "x": -1151.872923165296,
+        "y": 360.2187601469987
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "api-request_53f662be",
+      "name": "车型适配性",
+      "type": "api-request",
+      "config": {
+        "url": "{{api}}/item/seller/car-model/universal/match",
+        "body": "",
+        "type": "api-request",
+        "fields": [],
+        "method": "GET",
+        "headers": [
+          {
+            "name": "authorization",
+            "value": "Bearer {{inputs.token}}"
+          },
+          {
+            "name": "x-shop-id",
+            "value": "{{shopId}}"
+          }
+        ],
+        "jsonPath": "data",
+        "timeoutMs": 15000,
+        "outputMode": "produce",
+        "outputName": "checkUniversalMatch",
+        "queryParams": [
+          {
+            "name": "skuId",
+            "value": "{{currentItem.skuId}}"
+          },
+          {
+            "name": "attributeValueIds",
+            "value": "{{inputs.lastVehicleId}}"
+          },
+          {
+            "name": "carValue",
+            "value": "{{carValue}}"
+          }
+        ],
+        "responseType": "json",
+        "rawOutputName": "",
+        "updateVariable": ""
+      },
+      "position": {
+        "x": 182.1936484038167,
+        "y": 347.3836297015355
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 3
+      }
+    },
+    {
+      "id": "set-variable_48db7972",
+      "name": "商品的适配状态数据",
+      "type": "set-variable",
+      "config": {
+        "name": "carModelMatchItems",
+        "path": "",
+        "type": "set-variable",
+        "value": {
+          "kind": "literal",
+          "value": "[]"
+        },
+        "valueType": "array",
+        "outputMode": "declare",
+        "interpolate": true,
+        "updateVariable": "carModelMatchItems"
+      },
+      "position": {
+        "x": -683.3419654862893,
+        "y": 375.6150830435113
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      },
+      "inputBindings": {
+        "value": {
+          "kind": "literal",
+          "value": "[]"
+        }
+      }
+    },
+    {
+      "id": "api-request_05815ca9",
+      "name": "请求不适配车型推荐的商品",
+      "type": "api-request",
+      "config": {
+        "url": "{{buyerApi}}/search-pro/public/items/filter-search",
+        "body": "",
+        "type": "api-request",
+        "fields": [],
+        "method": "GET",
+        "headers": [],
+        "jsonPath": "itemList.data",
+        "timeoutMs": 15000,
+        "outputName": "searchItems",
+        "queryParams": [
+          {
+            "name": "attributeValueId",
+            "value": "{{inputs.lastVehicleId}"
+          },
+          {
+            "name": "sort",
+            "value": "discountMinPrice,asc"
+          },
+          {
+            "name": "keyword",
+            "value": "{{currentItem.categories}}"
+          },
+          {
+            "name": "size",
+            "value": "1"
+          },
+          {
+            "name": "page",
+            "value": "50"
+          }
+        ],
+        "responseType": "json",
+        "rawOutputName": ""
+      },
+      "position": {
+        "x": 1660.143501110852,
+        "y": 512.8182279069754
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "code_7628758c",
+      "name": "筛选同个类目的商品，并且提取第一个价格最低的商品，并且加入不适配商品的推荐",
+      "type": "code",
+      "config": {
+        "code": "const searchItems=input.searchItems;\nconst recommendedItems=input.recommendedItems;\nconst filterItems=searchItems.filter((item)=>item===frontCategoryTitle || )\nif(filterItems.length>0){\n   recommendedItems.push(searchItems[0])\n}\nreturn { recommendedItems };",
+        "type": "code",
+        "input": {
+          "kind": "literal",
+          "value": ""
+        },
+        "inputs": [
+          {
+            "name": "searchItems",
+            "binding": {
+              "kind": "variable",
+              "name": "searchItems"
+            }
+          },
+          {
+            "name": "recommendedItems",
+            "binding": {
+              "kind": "variable",
+              "name": "recommendedItems"
+            }
+          }
+        ],
+        "preset": "custom",
+        "outputs": [
+          {
+            "name": "recommendedItems",
+            "valueType": "any",
+            "outputMode": "update",
+            "updateVariable": "recommendedItems"
+          }
+        ],
+        "outputName": "recommendedItems"
+      },
+      "position": {
+        "x": 1884.502594573044,
+        "y": 466.2224651080655
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "continue-loop_1e04e09e",
+      "name": "本次循环结束",
+      "type": "continue-loop",
+      "config": {
+        "type": "continue-loop"
+      },
+      "position": {
+        "x": 2357.960165727801,
+        "y": 376.2356735329071
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      },
+      "inputBindings": {}
+    },
+    {
+      "id": "for-each_e6234140",
+      "name": "循环",
+      "type": "for-each",
+      "config": {
+        "type": "for-each",
+        "itemVar": "item",
+        "indexVar": "index",
+        "maxItems": 100,
+        "condition": "",
+        "collection": {
+          "kind": "workflow-input",
+          "name": "orderItems"
+        },
+        "retryCount": 2,
+        "onItemError": "skip",
+        "declaredVariables": []
+      },
+      "position": {
+        "x": -189.5850884421953,
+        "y": 380.3406099273085
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      },
+      "inputBindings": {
+        "collection": {
+          "kind": "workflow-input",
+          "name": "orderItems"
+        }
+      }
+    },
+    {
+      "id": "set-variable_a6da4196",
+      "name": "不适配的商品的推荐",
+      "type": "set-variable",
+      "config": {
+        "name": "recommendedItems",
+        "path": "",
+        "type": "set-variable",
+        "value": {
+          "kind": "literal",
+          "value": "[]"
+        },
+        "valueType": "array",
+        "outputMode": "declare",
+        "interpolate": true,
+        "updateVariable": "recommendedItems"
+      },
+      "position": {
+        "x": -468.0335402323462,
+        "y": 368.4322535911801
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      },
+      "inputBindings": {
+        "value": {
+          "kind": "literal",
+          "value": "[]"
+        }
+      }
+    },
+    {
+      "id": "end_940e9e3e",
+      "name": "结束",
+      "type": "end",
+      "config": {
+        "type": "end"
+      },
+      "position": {
+        "x": 111.6896525776489,
+        "y": 1078.960637731486
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      },
+      "inputBindings": {}
+    },
+    {
+      "id": "code_4ccd7652",
+      "name": "拼接carValue",
+      "type": "code",
+      "config": {
+        "code": "const vehicleModel=input.vehicleModel;\nconst year=vehicleModel.year;\nconst make=vehicleModel.make;\nconst model=vehicleModel.model;\nconst carValue=year + make + model;\nreturn { carValue };",
+        "type": "code",
+        "input": {
+          "kind": "literal",
+          "value": ""
+        },
+        "inputs": [
+          {
+            "name": "vehicleModel",
+            "binding": {
+              "kind": "workflow-input",
+              "name": "vehicleModel"
+            }
+          }
+        ],
+        "preset": "custom",
+        "outputs": [
+          {
+            "name": "carValue",
+            "valueType": "string",
+            "outputMode": "produce"
+          }
+        ],
+        "outputName": "carValue"
+      },
+      "position": {
+        "x": -919.67538498794,
+        "y": 377.3343739537748
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "switch_7a74acb3",
+      "name": "多路判断",
+      "type": "switch",
+      "config": {
+        "left": {
+          "kind": "node-output",
+          "port": "carModelMatch",
+          "nodeId": "code_0c3141e0"
+        },
+        "path": "",
+        "type": "switch",
+        "cases": [
+          "FIT",
+          "NOT_FIT",
+          "GUARANTEED_FIT"
+        ],
+        "caseIds": [
+          "case_969b4cec",
+          "case_d9e479e3",
+          "case_8c71257d"
+        ],
+        "aiContext": "",
+        "caseTypes": [
+          "string",
+          "string",
+          "string"
+        ],
+        "casePrompts": [
+          "",
+          "",
+          ""
+        ],
+        "reasonOutputName": "reason"
+      },
+      "position": {
+        "x": 794.4519626033925,
+        "y": 239.5544674425963
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      },
+      "inputBindings": {
+        "left": {
+          "kind": "node-output",
+          "port": "carModelMatch",
+          "nodeId": "code_0c3141e0"
+        }
+      }
+    },
+    {
+      "id": "code_698df121",
+      "name": "未核实",
+      "type": "code",
+      "config": {
+        "code": "const checkUniversalMatch= input.checkUniversalMatch[0];\nconst carModelMatchItems=input.carModelMatchItems;\ncarModelMatchItems.push({\n   skuId: variables.currentItem.skuId,\n   carModelMatch:\"UNCERTAIN\"\n});\nreturn {\n  carModelMatchItems,\n}",
+        "type": "code",
+        "input": {
+          "kind": "literal",
+          "value": ""
+        },
+        "inputs": [
+          {
+            "name": "checkUniversalMatch",
+            "binding": {
+              "kind": "variable",
+              "name": "checkUniversalMatch"
+            }
+          },
+          {
+            "name": "carModelMatchItems",
+            "binding": {
+              "kind": "variable",
+              "name": "carModelMatchItems"
+            }
+          }
+        ],
+        "preset": "custom",
+        "outputs": [
+          {
+            "name": "carModelMatchItems",
+            "valueType": "array",
+            "outputMode": "update",
+            "updateVariable": "carModelMatchItems"
+          }
+        ],
+        "outputName": "carModelMatchItems"
+      },
+      "position": {
+        "x": 1800.393344675426,
+        "y": 831.1309213166666
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "code_f06d84cf",
+      "name": "完全适配",
+      "type": "code",
+      "config": {
+        "code": "const checkUniversalMatch= input.checkUniversalMatch[0];\nconst carModelMatchItems=input.carModelMatchItems;\ncarModelMatchItems.push({\n   skuId:  variables.currentItem.skuId,\n   carModelMatch:\"GUARANTEED_FIT\"\n});\nreturn {\n  carModelMatchItems\n}",
+        "type": "code",
+        "input": {
+          "kind": "literal",
+          "value": ""
+        },
+        "inputs": [
+          {
+            "name": "checkUniversalMatch",
+            "binding": {
+              "kind": "variable",
+              "name": "checkUniversalMatch"
+            }
+          },
+          {
+            "name": "carModelMatchItems",
+            "binding": {
+              "kind": "variable",
+              "name": "carModelMatchItems"
+            }
+          }
+        ],
+        "preset": "custom",
+        "outputs": [
+          {
+            "name": "carModelMatchItems",
+            "valueType": "array",
+            "outputMode": "update",
+            "updateVariable": "carModelMatchItems"
+          }
+        ],
+        "outputName": "carModelMatchItems"
+      },
+      "position": {
+        "x": 2050.546306739865,
+        "y": 294.0912664233914
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "code_3f5b24df",
+      "name": "不适配",
+      "type": "code",
+      "config": {
+        "code": "const checkUniversalMatch= input.checkUniversalMatch[0];\nconst carModelMatchItems=input.carModelMatchItems;\ncarModelMatchItems.push({\n   skuId: variables.currentItem,\n   carModelMatch:\"NOT_FIT\"\n});\nreturn {\n  carModelMatchItems,\n}",
+        "type": "code",
+        "input": {
+          "kind": "literal",
+          "value": ""
+        },
+        "inputs": [
+          {
+            "name": "checkUniversalMatch",
+            "binding": {
+              "kind": "variable",
+              "name": "checkUniversalMatch"
+            }
+          },
+          {
+            "name": "carModelMatchItems",
+            "binding": {
+              "kind": "variable",
+              "name": "carModelMatchItems"
+            }
+          }
+        ],
+        "preset": "custom",
+        "outputs": [
+          {
+            "name": "carModelMatchItems",
+            "valueType": "array",
+            "outputMode": "update",
+            "updateVariable": "carModelMatchItems"
+          }
+        ],
+        "outputName": "carModelMatchItems"
+      },
+      "position": {
+        "x": 1428.712721610647,
+        "y": 506.5896672027814
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "code_0c3141e0",
+      "name": "返回适配状态",
+      "type": "code",
+      "config": {
+        "code": "const checkUniversalMatch= input.checkUniversalMatch[0];\nconst carModelMatch=checkUniversalMatch.carModelMatch;\nconst note=checkUniversalMatch.note\nreturn {\n  carModelMatch,\n  note\n}",
+        "type": "code",
+        "input": {
+          "kind": "literal",
+          "value": ""
+        },
+        "inputs": [
+          {
+            "name": "checkUniversalMatch",
+            "binding": {
+              "kind": "variable",
+              "name": "checkUniversalMatch"
+            }
+          },
+          {
+            "name": "carModelMatchItems",
+            "binding": {
+              "kind": "variable",
+              "name": "carModelMatchItems"
+            }
+          }
+        ],
+        "preset": "custom",
+        "outputs": [
+          {
+            "name": "carModelMatch",
+            "valueType": "string",
+            "outputMode": "produce"
+          },
+          {
+            "name": "note",
+            "valueType": "string",
+            "outputMode": "produce"
+          }
+        ],
+        "outputName": "carModelMatch"
+      },
+      "position": {
+        "x": 532.0708294044197,
+        "y": 423.9570991014073
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "condition_9c3c6c06",
+      "name": "通过是否存在note，判断完全适配",
+      "type": "condition",
+      "config": {
+        "left": {
+          "kind": "literal",
+          "value": ""
+        },
+        "mode": "value",
+        "path": "",
+        "type": "condition",
+        "logic": "and",
+        "equals": "",
+        "clauses": [
+          {
+            "value": "",
+            "binding": {
+              "kind": "node-output",
+              "port": "note",
+              "nodeId": "code_0c3141e0"
+            },
+            "operator": "isNotEmpty"
+          }
+        ],
+        "aiPrompt": "",
+        "operator": "equals",
+        "selector": "",
+        "waitTimeoutMs": 10000,
+        "pollIntervalMs": 500,
+        "waitForCondition": false
+      },
+      "position": {
+        "x": 1134.544861793316,
+        "y": 103.760163807587
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "agent_b9c9457d",
+      "name": "核实商品的Note信息确认完全适配",
+      "type": "agent",
+      "config": {
+        "task": "请根据提示中引用的变量完成任务。",
+        "type": "agent",
+        "outputs": [
+          {
+            "name": "isFit",
+            "valueType": "boolean",
+            "description": "任务处理结果"
+          }
+        ],
+        "dryAction": "note",
+        "systemPrompt": "你是汽车配件适配审核助手。\n场景\n商品适配接口已返回 FIT，但同时返回了 fitment notes。\n你需要结合用户车型五元组，二次确认在这些 note 限制下，该车是否真正适配。\n输入：\n车型：{{inputs.vehicleModel}}\nnote信息: {{currentItem.itemNotes}} {{note}}\n你的任务\n只做一件事：判断最终是「适配」还是「不适配」。\n不要输出解释、分析、JSON，只输出一个isFit，true为适配，false为不适配。\n判定流程（必须按顺序）\n1. 规范化车型\n   - 忽略大小写、多余空格\n   - 用 year/make/model/trim/engine 作为唯一证据\n2. 逐条处理 note\n   - 先判断该 note 是否针对当前车：\n     a) note 明确指向其他 year/make/model，且当前车不在范围内 → 忽略\n     b) note 覆盖当前车，或未限定到其他车 → 必须评估\n   - 从 note 提取限制条件，重点识别：\n     - 年份范围（如 2014-2017）\n     - make / model\n     - 发动机（L4 2.0L、V6、Turbocharged 等）\n     - 驱动形式（FWD/AWD/4WD）\n     - 燃油类型（GAS/Diesel）\n     - Only / only / not fit / 不适合 / 仅适配 等排他词\n\n3. 对每条“需评估”的 note 做结论\n   - 冲突：五元组足以证明不满足限制 → 记为失败\n   - 满足：五元组足以证明满足限制 → 记为通过\n   - 无法确认：限制依赖五元组没有或无法可靠推断的信息 → 记为失败\n     （信息不足不能判适配）\n4. 汇总\n   - 存在任一条需评估 note 失败 → 不适配\n   - 所有需评估 note 都通过（或全部可忽略）→ 适配\n\n严格规则\n1. 禁止编造车辆规格；五元组没有的信息不得假设。\n2. 不能因为接口是 FIT 就直接判适配；有 note 必须以 note 为准做二次核对。\n3. trim/engine 文案可作为弱证据（例如含 Turbo、AWD、2.0L），但必须文本能明确支持；模糊则判不适配。\n4. “Only / 仅适配” 是强限制：不能确认满足 → 不适配。\n5. “not fit / 不适合 XXX”：若当前车可确认为 XXX → 不适配；若无法确认是否 XXX → 不适配。\n6. 多条 note 取最严格结果：一票否决。\n\n对齐示例\n- note: “Turbocharged engine Only”，engine/trim 无涡轮信息 → 不适配\n- note: “2014-2017 Ford Fusion ... FWD Only, not AWD”，车是 2015 Fusion，但无 FWD/AWD 信息 → 不适配\n- note: “Lincoln MKZ 2014-2016 ...”，当前车是 2018 Fusion → 该条忽略；若无其他失败项 → 适配\n- note: “not fit AWD”，且 trim/engine 明确含 AWD → 不适配\n- 所有相关 note 都能从五元组明确确认满足 → 适配\n\n输出要求\n只能输出以下之一（不要引号、不要标点、不要其他文字）：\nisFit"
+      },
+      "position": {
+        "x": 1427.571037776164,
+        "y": 58.52959188910246
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    },
+    {
+      "id": "condition_ac12b4ba",
+      "name": "条件",
+      "type": "condition",
+      "config": {
+        "left": {
+          "kind": "literal",
+          "value": ""
+        },
+        "mode": "value",
+        "path": "",
+        "type": "condition",
+        "logic": "and",
+        "equals": "",
+        "clauses": [
+          {
+            "value": true,
+            "binding": {
+              "kind": "node-output",
+              "port": "isFit",
+              "nodeId": "agent_b9c9457d"
+            },
+            "operator": "equals"
+          }
+        ],
+        "aiPrompt": "",
+        "operator": "equals",
+        "selector": "",
+        "waitTimeoutMs": 10000,
+        "pollIntervalMs": 500,
+        "waitForCondition": false
+      },
+      "position": {
+        "x": 1716.004845971186,
+        "y": 56.84158322478484
+      },
+      "execution": {
+        "onError": "human-handoff",
+        "timeoutMs": 30000,
+        "maxAttempts": 1
+      }
+    }
+  ],
+  "context": {
+    "inputs": [
+      {
+        "name": "token",
+        "type": "string",
+        "required": true,
+        "description": "token"
+      },
+      {
+        "name": "orderItems",
+        "type": "array",
+        "required": true,
+        "description": "订单商品列表"
+      },
+      {
+        "name": "vehicleModel",
+        "type": "object",
+        "required": true,
+        "description": "车型模型"
+      },
+      {
+        "name": "lastVehicleId",
+        "type": "string",
+        "required": true,
+        "description": "车型最后一级Id"
+      }
+    ],
+    "variables": [
+      {
+        "name": "api",
+        "type": "string",
+        "required": false,
+        "defaultValue": " https://seller-api.a-premium.com"
+      },
+      {
+        "name": "shopId",
+        "type": "string",
+        "required": false,
+        "defaultValue": "2022"
+      },
+      {
+        "name": "buyerApi",
+        "type": "string",
+        "required": false,
+        "description": "C端接口地址",
+        "defaultValue": "https://external.a-premium.com"
+      }
+    ]
+  },
+  "version": 6,
+  "webhook": {
+    "url": "https://oapi.dingtalk.com/robot/send?access_token=2fdebd17e80d91436c9daf89854bf6b70d24d4a10e5205c16a27c08f68cc89f6",
+    "provider": "dingtalk",
+    "onFinished": false,
+    "messageTemplate": ""
+  },
+  "workflowId": "wf_42318a4d-4f86-40e1-a5de-f53fadd9e565",
+  "entryNodeId": "start_da2295c2"
+}

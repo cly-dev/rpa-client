@@ -1,3 +1,4 @@
+import { ParallelTaskProgress } from './ParallelTaskProgress.tsx'
 import { useState, type ReactNode } from 'react'
 import type { DryRunState } from '@runner/dry-run.ts'
 import type { ExecutionEvent, ExecutionRecord, ExecutionStatus } from '../workflow-api.ts'
@@ -53,6 +54,7 @@ export function LiveExecutionPanel({ record, state, events, error, onOpenDetail,
       <div className="execution-live-stat"><strong>{events.length}</strong><small>条日志</small></div>
     </div>
     {error ? <p className="execution-live-error" role="alert">{error}</p> : null}
+    <ParallelTaskProgress run={state} />
     <section className="execution-live-log-section" aria-label="实时运行日志">
       <div className="execution-live-log-heading"><h3>实时日志</h3>{events.length > 8 ? <button type="button" onClick={() => { setShowAll(value => !value) }}>{showAll ? '只看最近 8 条' : `查看全部 ${events.length} 条`}</button> : null}</div>
       {visibleEvents.length === 0 ? <p className="execution-live-empty">正在准备本机浏览器与运行环境，节点日志会实时显示在这里。</p> : <ol className={`execution-live-logs${showAll ? ' is-expanded' : ''}`}>

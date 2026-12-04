@@ -23,12 +23,14 @@ function nodeSetup(node: WorkflowNode): string {
     case 'list-row-action': return `行选择器：${config.rowSelector.trim() ? '已配置' : '未配置'}；匹配字段：${config.matchFields.length} 个；匹配后操作：${config.matchedActions.length} 个；未匹配行：${config.unmatchedMode === 'delete' ? '删除' : '保留'}`
     case 'click': return `选择器：${(typeof config.selector === 'string' ? config.selector : config.selector.value).trim() ? '已配置' : '未配置'}`
     case 'type': return `选择器：${(typeof config.selector === 'string' ? config.selector : config.selector.value).trim() ? '已配置' : '未配置'}；输入内容不记录`
-    case 'api-request': return `请求方式：${config.method}；查询参数：${config.queryParams?.length ?? 0} 个；请求体：${config.body.trim() ? '已配置' : '无'}`
+    case 'file-download': return `下载按钮：${config.selector.trim() ? '已配置' : '未配置'}；超时：${config.timeoutMs}ms；大小上限：${config.maxSizeMb}MB`
+    case 'api-request': return `请求方式：${config.method}；查询参数：${config.queryParams?.length ?? 0} 个；请求体：${config.bodyType === 'multipart' ? `文件表单（${config.formFields?.length ?? 0} 项）` : config.body.trim() ? '已配置' : '无'}`
     case 'api-listen': return `监听方式：${config.method}；匹配方式：${config.matchMode}；超时：${config.timeoutMs}ms`
     case 'for-each': return `最大循环：${config.maxItems} 项；单项失败：${config.onItemError}`
     case 'condition': return `判断方式：${config.mode ?? 'value'}；条件数：${config.clauses?.length ?? 1}`
     case 'switch': return `判断方式：${config.mode ?? 'value'}；分支数：${config.cases.length}`
     case 'image-recognition': return `图片来源：${config.image.kind}；场景数：${config.cases.length}`
+    case 'parallel-tasks': return `并行任务：${config.tasks.length} 个；全部成功后继续`
     case 'call-subflow': return `子流程：${config.workflowId || '未选择'}${config.workflowVersion === undefined ? '' : ` v${config.workflowVersion}`}`
     case 'approval': return `审批字段：${config.fields.length} 个；超时：${config.timeoutMinutes} 分钟`
     case 'handoff': return `Webhook 通知：${node.notifications?.enabled === false ? '未启用' : '已启用'}`

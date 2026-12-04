@@ -10,6 +10,7 @@ export const NODE_TYPES = [
   'switch',
   'image-recognition',
   'call-subflow',
+  'parallel-tasks',
   'approval',
   'handoff',
   'set-variable',
@@ -22,6 +23,7 @@ export const NODE_TYPES = [
   'for-each',
   'api-listen',
   'api-request',
+  'file-download',
 ] as const
 
 export type NodeType = (typeof NODE_TYPES)[number]
@@ -61,6 +63,8 @@ export interface NodeExecutionPolicy {
 export type NodeNotificationTrigger = 'onSuccess' | 'onFailure' | 'onApprovalPending' | 'onApprovalApproved' | 'onApprovalRejected' | 'onApprovalTimeout'
 
 export interface NodeNotificationConfig {
+  /** Buffer this node’s messages and deliver them together when the entire run finishes. */
+  readonly summary?: boolean
   readonly enabled?: boolean
   readonly onSuccess?: boolean
   readonly onFailure?: boolean
@@ -100,7 +104,7 @@ export interface OpenPageConfig {
 export type PageActionStep =
   | { readonly type: 'open'; readonly url: string; readonly waitAfterMs?: number }
   | { readonly type: 'click'; readonly selector: string | ElementLocator; readonly beforeHover?: string | ElementLocator; readonly waitForVisible?: string | ElementLocator; readonly waitUntilEnabled?: boolean; readonly waitForLoading?: boolean; readonly loadingSelector?: string | ElementLocator; readonly optionValue?: string; readonly waitAfterMs?: number }
-  | { readonly type: 'type'; readonly selector: string | ElementLocator; readonly value: ValueBinding; readonly inputMode?: 'replace' | 'append'; readonly ai?: GenerateTextConfig; readonly waitAfterMs?: number }
+  | { readonly type: 'type'; readonly selector: string | ElementLocator; readonly value: ValueBinding; readonly inputMode?: 'replace' | 'append'; readonly inputFormat?: 'text' | 'html'; readonly ai?: GenerateTextConfig; readonly waitAfterMs?: number }
   | { readonly type: 'upload'; readonly selector: string | ElementLocator; readonly triggerSelector?: string | ElementLocator; readonly file: ValueBinding; readonly waitAfterMs?: number }
   | { readonly type: 'hover'; readonly selector: string | ElementLocator; readonly waitAfterMs?: number }
   | { readonly type: 'wait'; readonly ms: number; readonly selector?: string | ElementLocator; readonly waitAfterMs?: number }
@@ -146,7 +150,29 @@ export interface ListRowActionConfig {
 export interface ApiListenField { readonly name: string; readonly path: string }
 export interface ApiRequestParam { readonly name: string; readonly value: string }
 export interface ApiListenConfig { readonly type: 'api-listen'; readonly urlPattern: string; readonly matchMode: 'contains' | 'equals' | 'regex'; readonly method: string; readonly responseType: 'json' | 'text'; readonly jsonPath: string; readonly outputName: string; readonly outputMode?: OutputVariableMode; readonly updateVariable?: string; readonly rawOutputName?: string; readonly fields?: readonly ApiListenField[]; readonly requestParams?: readonly ApiRequestParam[]; readonly timeoutMs: number }
-export interface ApiRequestConfig { readonly type: 'api-request'; readonly url: string; readonly method: string; readonly queryParams?: readonly ApiRequestParam[]; readonly headers?: readonly ApiRequestParam[]; readonly body: string; readonly responseType: 'json' | 'text'; readonly jsonPath: string; readonly outputName: string; readonly outputMode?: OutputVariableMode; readonly updateVariable?: string; readonly rawOutputName?: string; readonly fields?: readonly ApiListenField[]; readonly timeoutMs: number }
+export type WorkflowFileReference = {
+  readonly kind: 'workflow-file'
+  readonly fileId: string
+  readonly fileName: string
+  readonly mimeType: string
+  readonly size: number
+  readonly expiresAt: string
+}
+export interface FileDownloadConfig {
+  readonly type: 'file-download'
+  readonly selector: string
+  readonly timeoutMs: number
+  readonly maxSizeMb: number
+  readonly outputName: string
+  readonly outputMode?: OutputVariableMode
+  readonly updateVariable?: string
+}
+export interface ApiFormField {
+  readonly name: string
+  readonly type: 'text' | 'file'
+  readonly value: ValueBinding
+}
+export interface ApiRequestConfig { readonly type: 'api-request'; readonly url: string; readonly method: string; readonly queryParams?: readonly ApiRequestParam[]; readonly headers?: readonly ApiRequestParam[]; readonly body: string; readonly bodyType?: 'raw' | 'multipart'; readonly formFields?: readonly ApiFormField[]; readonly responseType: 'json' | 'text'; readonly jsonPath: string; readonly outputName: string; readonly outputMode?: OutputVariableMode; readonly updateVariable?: string; readonly rawOutputName?: string; readonly fields?: readonly ApiListenField[]; readonly timeoutMs: number }
 export interface LoopConditionClause { readonly binding: ValueBinding; readonly path?: string; readonly transform?: { readonly operation: 'add' | 'subtract' | 'multiply' | 'divide'; readonly value: string }; readonly operator: 'equals' | 'notEquals' | 'contains' | 'greaterThan' | 'greaterThanOrEqual' | 'lessThan' | 'lessThanOrEqual' | 'isEmpty' | 'isNotEmpty'; readonly value?: JsonValue }
 export interface ForEachConfig { readonly type: 'for-each'; readonly collection: ValueBinding; readonly condition?: string; readonly conditionClauses?: readonly LoopConditionClause[]; readonly conditionLogic?: 'and' | 'or'; readonly itemVar: string; readonly indexVar: string; readonly declaredVariables?: readonly string[]; readonly maxItems: number; readonly retryCount: number; readonly onItemError: 'skip' | 'stop' }
 
@@ -314,6 +340,24 @@ export interface CallSubflowInputMapping {
   readonly source: ValueBinding
 }
 
+export interface ParallelTask {
+  /** Nodes owned by this task; edited locally without publishing a child workflow. */
+  readonly graph?: WorkflowGraph
+  readonly id: string
+  readonly name: string
+  readonly workflowId: string
+  readonly workflowVersion?: number
+  readonly inputMappings: readonly CallSubflowInputMapping[]
+  /** Only explicitly selected results cross the task isolation boundary. */
+  readonly outputMappings: readonly { readonly name: string; readonly variable: string }[]
+}
+
+export interface ParallelTasksConfig {
+  readonly type: 'parallel-tasks'
+  readonly tasks: readonly ParallelTask[]
+  readonly outputName: string
+}
+
 export interface ApprovalField {
   readonly label: string
   readonly value: ValueBinding
@@ -430,6 +474,7 @@ export type NodeConfig =
   | ListRowActionConfig
   | ApiListenConfig
   | ApiRequestConfig
+  | FileDownloadConfig
   | ForEachConfig
   | OpenPageConfig
   | ClickConfig
@@ -441,6 +486,7 @@ export type NodeConfig =
   | SwitchConfig
   | ImageRecognitionConfig
   | CallSubflowConfig
+  | ParallelTasksConfig
   | ApprovalConfig
   | HandoffConfig
   | SetVariableConfig
@@ -549,6 +595,7 @@ export type ValidationCode =
   | 'api-request-timeout-invalid'
   | 'api-request-parameter-empty'
   | 'api-request-body-invalid'
+  | 'file-download-config-invalid'
   | 'subflow-required-input'
   | 'subflow-input-type-mismatch'
   | 'webhook-url-invalid'

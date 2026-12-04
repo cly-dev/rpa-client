@@ -12,6 +12,8 @@ export interface FlowNodeData extends Record<string, unknown> {
   readonly bindings?: readonly string[]
   readonly connectedPorts?: readonly string[]
   readonly issues?: readonly string[]
+  readonly taskStatuses?: Readonly<Record<string,string>>
+  readonly onEditTask?: (ownerId:string,taskId:string)=>void
   readonly onDelete?: (id: string) => void
 }
 
@@ -75,6 +77,7 @@ export function FlowNode({ id, data, selected }: NodeProps<StudioFlowNode>): Rea
       <strong>{data.name}</strong>
       {data.issues?.length ? <span className="flow-node-issues" title={data.issues.join('\n')} aria-label={`${data.issues.length} 项待处理：${data.issues.join('；')}`}>⚠ {data.issues[0]}{data.issues.length > 1 ? ` 等 ${data.issues.length} 项` : ''}</span> : null}
       {data.type === 'start' ? <span className="flow-node-start-hint">{data.connectedPorts?.includes('default') ? '拖动右侧圆点可改接下一节点' : '拖动或点击右侧圆点连接下一节点'}</span> : null}
+      {data.config?.type === 'parallel-tasks' ? <div className="flow-node-parallel"><small>{data.config.tasks.length} 个任务 · 全部完成后继续</small>{data.config.tasks.map(task=><div className="flow-node-task-lane" key={task.id}><button className="nodrag nopan" type="button" onClick={event=>{event.stopPropagation();data.onEditTask?.(id,task.id)}}>{task.name || '未命名任务'} {data.taskStatuses?.[task.id]?<b className={`parallel-lane-status is-${data.taskStatuses[task.id]}`}>{({pending:'等待启动',running:'执行中','waiting-approval':'等待审批',succeeded:'已完成',failed:'失败'} as Record<string,string>)[data.taskStatuses[task.id]]}</b>:null}<small>{task.graph?.nodes.filter(n=>!['start','end'].includes(n.type)).length??0} 个节点 · 编辑</small></button>{task.graph?.nodes.filter(n=>!['start','end'].includes(n.type)).map(n=><span key={n.id} title={n.name}>{n.name}</span>)}</div>)}</div> : null}
       {data.bindings?.map(binding => <span className="flow-node-binding" key={binding}>{binding}</span>)}
       {decisionOutputs.length > 0 ? <>
         <div className="flow-node-switch-summary"><span>{imageConfig !== undefined ? '✦ AI 图片识别' : switchConfig?.mode === 'ai' ? '✦ AI 场景判断' : '＝ 精确值匹配'}</span><small>{decisionOutputs.length - 1} 个场景</small></div>

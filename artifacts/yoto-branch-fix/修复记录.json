@@ -1,0 +1,100 @@
+{
+  "original_nodes": 125,
+  "new_nodes": 143,
+  "aggregators": 6,
+  "changed_inputs": [
+    {
+      "node": "official_trim_merge",
+      "title": "合并自动或客户选择的 Trim",
+      "branch_count": 2,
+      "inputs": [
+        "av",
+        "as",
+        "bv",
+        "bs"
+      ]
+    },
+    {
+      "node": "official_engine_merge",
+      "title": "合并自动或客户选择的 Engine",
+      "branch_count": 2,
+      "inputs": [
+        "av",
+        "as",
+        "bv",
+        "bs"
+      ]
+    },
+    {
+      "node": "official_product_input",
+      "title": "合并首次或新产品官方查询条件",
+      "branch_count": 2,
+      "inputs": [
+        "as",
+        "at",
+        "ae",
+        "bs",
+        "bt",
+        "be"
+      ]
+    },
+    {
+      "node": "official_recommend_merge",
+      "title": "合并首次或保存商品推荐",
+      "branch_count": 2,
+      "inputs": [
+        "aj",
+        "au",
+        "ap",
+        "ac",
+        "aw",
+        "as",
+        "ar",
+        "av",
+        "ax",
+        "bj",
+        "bu",
+        "bp",
+        "bc",
+        "bw",
+        "bs",
+        "br",
+        "bv",
+        "bx"
+      ]
+    },
+    {
+      "node": "official_inspect_merge",
+      "title": "合并 Part # 或当前商品官网对象",
+      "branch_count": 2,
+      "inputs": [
+        "au",
+        "aj",
+        "ar",
+        "as",
+        "bu",
+        "bj",
+        "br",
+        "bs"
+      ]
+    },
+    {
+      "node": "official_controller",
+      "title": "代码决定官方查询阶段",
+      "branch_count": 2,
+      "inputs": [
+        "vin_valid",
+        "vin",
+        "vin_year",
+        "vin_make",
+        "vin_model",
+        "vin_trim",
+        "vin_engine",
+        "vin_drivetrain",
+        "vin_body",
+        "vin_transmission",
+        "vin_vehicle_context"
+      ]
+    }
+  ]
+}

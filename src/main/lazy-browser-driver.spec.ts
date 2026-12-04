@@ -15,6 +15,21 @@ function fakeDriver(calls: string[], onUrlChange?: (listener: (url: string) => v
 }
 
 describe('lazy browser driver', () => {
+  it('opens a page for downloads and forwards cancellation to downloads and HTTP uploads', async () => {
+    const controller = new AbortController()
+    const reference = { kind: 'workflow-file' as const, fileId: '11111111-1111-4111-8111-111111111111', fileName: 'file.csv', mimeType: 'text/csv', size: 1, expiresAt: '2099-01-01T00:00:00Z' }
+    const downloadFile = vi.fn(async () => reference)
+    const requestApi = vi.fn(async () => ({ data: null, url: 'https://example.com/upload', status: 200 }))
+    const page = { ...fakeDriver([]), downloadFile, requestApi }
+    const openSession = vi.fn(async () => ({ driver: page }))
+    const { driver } = createLazyBrowserDriver(fakeDriver([]), openSession, undefined, controller.signal)
+    await driver.downloadFile!('#download', 1000, 1024)
+    expect(openSession).toHaveBeenCalledOnce()
+    expect(downloadFile).toHaveBeenCalledWith('#download', 1000, 1024, controller.signal)
+    await driver.requestApi!({ url: 'https://example.com/upload', method: 'POST', body: '', timeoutMs: 1000, responseType: 'json' })
+    expect(requestApi).toHaveBeenCalledWith(expect.objectContaining({ signal: controller.signal }))
+  })
+
   it('does not launch a browser for an empty start or a time-only wait', async () => {
     const openSession = vi.fn(async () => ({ driver: fakeDriver([]) }))
     const { driver, getSession } = createLazyBrowserDriver(fakeDriver([]), openSession)

@@ -1,3 +1,4 @@
+import { sharedSubflowGraphs } from './subflow-variables.ts'
 import { nodeOutputDefinitions, nodeDeclaredVariables, nodeVariableNames } from '@graph/workflow-variables.ts'
 import { useState, type ReactNode } from 'react'
 import { NODE_CATALOG } from '@graph/catalog.ts'
@@ -18,11 +19,11 @@ export function serializeAllVariables(graph: WorkflowGraph, outputs?: Readonly<R
   }, (_key, value: unknown) => value === undefined ? null : value, 2)
 }
 
-export function VariablesPanel({ graph, subflows = [], outputs, inputs: runtimeInputs, variables: runtimeVariables, page }: { graph: WorkflowGraph; subflows?: readonly WorkflowGraph[]; outputs?: Readonly<Record<string, NodeOutputs>>; inputs?: Readonly<Record<string, JsonValue>>; variables?: Readonly<Record<string, JsonValue>>; page?: { readonly url: string; readonly title?: string } }): ReactNode {
+export function VariablesPanel({ graph, extraVariables = [], subflows = [], outputs, inputs: runtimeInputs, variables: runtimeVariables, page }: { graph: WorkflowGraph; extraVariables?: readonly string[]; subflows?: readonly WorkflowGraph[]; outputs?: Readonly<Record<string, NodeOutputs>>; inputs?: Readonly<Record<string, JsonValue>>; variables?: Readonly<Record<string, JsonValue>>; page?: { readonly url: string; readonly title?: string } }): ReactNode {
   const [collapsed, setCollapsed] = useState(true)
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const globalVariables = graph.context?.variables ?? []
-  const declared = graph.nodes.flatMap(nodeDeclaredVariables)
+  const declared = [...graph.nodes.flatMap(nodeDeclaredVariables),...extraVariables.map(name=>({name,type:'上游变量'}))]
   const globals = [...new Map([...globalVariables, ...declared].map(item => [item.name, { ...item, value: runtimeVariables?.[item.name] }])).values()]
   const inputs = graph.context?.inputs ?? []
   const grouped = groupNodeVariables(graph.nodes, outputs, runtimeVariables, globals.map(item => item.name))
@@ -36,7 +37,7 @@ export function VariablesPanel({ graph, subflows = [], outputs, inputs: runtimeI
     ...special.map(item => item.path),
     'successCount', 'failureCount', 'currentItem', 'currentIndex',
   ])
-  const subflowNames = new Set(subflows.flatMap(subflow => [
+  const subflowNames = new Set(sharedSubflowGraphs(graph, subflows).flatMap(subflow => [
     ...(subflow.context?.variables ?? []).map(item => item.name),
     ...subflow.nodes.flatMap(nodeVariableNames),
   ]).filter(Boolean))

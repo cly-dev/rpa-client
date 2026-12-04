@@ -19,6 +19,7 @@ function loadElk(): Promise<{ layout(graph: ElkNode): Promise<ElkNode> }> {
 }
 
 function fallbackSize(node: WorkflowGraph['nodes'][number]): { width: number; height: number } {
+  if (node.config.type === 'parallel-tasks') return {width:248,height:112+node.config.tasks.reduce((sum,t)=>sum+60+(t.graph?.nodes.filter(n=>!['start','end'].includes(n.type)).length??0)*24,0)}
   if (node.config.type === 'switch' || node.config.type === 'image-recognition') {
     return { width: 248, height: 92 + (node.config.cases.length + 1) * 55 }
   }

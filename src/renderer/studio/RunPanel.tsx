@@ -1,3 +1,4 @@
+import { ParallelTaskProgress } from './ParallelTaskProgress.tsx'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ValidationIssue } from '@graph/types.ts'
 import type { DryRunState } from '@runner/dry-run.ts'
@@ -64,6 +65,7 @@ export function RunPanel({ issues, run, expandRequest = 0 }: Props): ReactNode {
             <p className="run-panel-current">{run.status === 'running' || run.status === 'waiting-approval' ? currentNodeName || '正在准备节点…' : run.status === 'succeeded' ? '本次运行已结束' : currentNodeName || '流程已停止'}</p>
             <div className="run-panel-stats"><span>成功 {completed}</span><span>失败 {failed}</span></div>
           </section> : null}
+          <ParallelTaskProgress run={run} />
           <section className="run-panel-card">
             <h3>画布校验 <span className={issues.length > 0 ? 'run-panel-count is-error' : 'run-panel-count'}>{issues.length > 0 ? `${issues.length} 项待处理` : '已通过'}</span></h3>
             {issues.length > 0 ? <ul className="run-issues">{issues.map((issue, index) => <li key={`${issue.code}-${issue.nodeId ?? issue.edgeId ?? index}`}>{issue.message}</li>)}</ul> : <p className="run-ok">节点与连线配置已通过校验</p>}

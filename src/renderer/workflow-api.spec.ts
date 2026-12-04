@@ -1,5 +1,7 @@
+import { createNode } from '@graph/mutate.ts'
+import type { WorkflowGraph } from '@graph/types.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { archiveWorkflow, linkScheduleExecution, listScheduleOccurrences, listSchedules, listWorkflows, loadServiceLlmConfigs, listWorkflowRevisions, moveWorkflow } from './workflow-api.ts'
+import { archiveWorkflow, linkScheduleExecution, listScheduleOccurrences, listSchedules, listWorkflows, loadSubflowBundle, loadServiceLlmConfigs, listWorkflowRevisions, moveWorkflow } from './workflow-api.ts'
 
 afterEach(() => { vi.unstubAllGlobals() })
 beforeEach(() => {
@@ -105,4 +107,15 @@ it('reads paged schedule history and links a running execution with the service 
   expect(fetcher.mock.calls[1]?.[1]).toMatchObject({ method: 'PATCH', body: JSON.stringify({ executionId: 'execution-1' }) })
   expect(fetcher.mock.calls[2]?.[0]).toBe('http://service.test/schedules?includeDeleted=true')
   expect(fetcher.mock.calls[0]?.[1]?.headers.Authorization).toBe('Bearer header.payload.signature')
+})
+
+it('loads published dependencies referenced only by parallel tasks', async () => {
+  const start = {...createNode('start',{x:0,y:0}),config:{type:'start' as const,url:''}}
+  const child:WorkflowGraph={workflowId:'parallel-child',name:'Child',version:2,entryNodeId:start.id,nodes:[start],edges:[]}
+  const parallel = {...createNode('parallel-tasks',{x:200,y:0}),config:{type:'parallel-tasks' as const,outputName:'results',tasks:[1,2].map(i=>({id:`t${i}`,name:`Task ${i}`,workflowId:child.workflowId,workflowVersion:2,inputMappings:[],outputMappings:[]}))}}
+  const root:WorkflowGraph={workflowId:'parent',name:'Parent',version:1,entryNodeId:start.id,nodes:[start,parallel],edges:[]}
+  const fetcher=vi.fn().mockResolvedValue({ok:true,status:200,json:async()=>({code:0,data:{stage:'published',graph:child}})})
+  vi.stubGlobal('fetch',fetcher)
+  expect(await loadSubflowBundle('http://service.test',root)).toEqual([child])
+  expect(fetcher).toHaveBeenCalledTimes(1)
 })

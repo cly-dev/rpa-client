@@ -1,3 +1,8 @@
+import { prepareVisionImages, isVisionImageLimitError } from './vision-image-preparation.ts'
+import { openAsBlob } from 'node:fs'
+import { workflowFiles } from './workflow-files.ts'
+import { capturePageFile } from './page-file-download.ts'
+import { typeRichContent } from './rich-input.ts'
 import { pickedParentTail } from '@graph/picked-selector.ts'
 import type { Browser, BrowserContext, Locator, Page } from 'playwright'
 import { chromium } from 'playwright'
@@ -669,8 +674,25 @@ async function requestApiDirect(config: ApiRequestOptions, baseUrl = ''): Promis
   try { target = new URL(config.url, baseUrl || undefined) } catch { throw new Error('接口 URL 必须是完整网址，或可相对当前页面解析的网址') }
   for (const item of config.queryParams ?? []) target.searchParams.set(item.name, item.value)
   const headers = Object.fromEntries((config.headers ?? []).map(item => [item.name, item.value]))
-  let body: string | undefined
-  if (config.body.trim() !== '' && !['GET', 'HEAD'].includes(config.method.toUpperCase())) {
+  const signal = config.signal ? AbortSignal.any([config.signal, AbortSignal.timeout(config.timeoutMs)]) : AbortSignal.timeout(config.timeoutMs)
+  signal.throwIfAborted()
+  let body: string | FormData | undefined
+  if (config.bodyType === 'multipart') {
+    if (['GET', 'HEAD'].includes(config.method.toUpperCase()) || !config.formFields?.length) throw new Error('文件表单需要支持请求体的方法和表单字段')
+    // fetch creates its own boundary. A manually configured Content-Type/Length would corrupt the upload.
+    for (const key of Object.keys(headers)) if (['content-type', 'content-length'].includes(key.toLowerCase())) delete headers[key]
+    const form = new FormData()
+    for (const field of config.formFields) {
+      if (!field.name.trim()) throw new Error('上传表单字段名称不能为空')
+      signal.throwIfAborted()
+      if (field.type === 'file') {
+        const { path, file } = await workflowFiles.resolve(field.file)
+        form.append(field.name, await openAsBlob(path, { type: file.mimeType }), file.fileName)
+      } else form.append(field.name, field.value)
+    }
+    signal.throwIfAborted()
+    body = form
+  } else if (config.body.trim() !== '' && !['GET', 'HEAD'].includes(config.method.toUpperCase())) {
     body = config.body
     let parsed: unknown
     try { parsed = JSON.parse(body) } catch { parsed = undefined }
@@ -682,7 +704,7 @@ async function requestApiDirect(config: ApiRequestOptions, baseUrl = ''): Promis
       method: config.method,
       headers,
       body,
-      signal: AbortSignal.timeout(config.timeoutMs),
+      signal,
     })
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
@@ -922,7 +944,7 @@ function requireImageDecision(value: unknown, source: string): z.infer<typeof im
 }
 
 async function recognizeImage(
-  images: readonly VisionImageInput[],
+  sourceImages: readonly VisionImageInput[],
   instruction: string,
   cases: readonly { id: string; name: string; prompt: string }[],
   llm: WorkflowLlmConfig,
@@ -930,7 +952,10 @@ async function recognizeImage(
 ): Promise<VisionRecognitionDecision> {
   if (!llm.enabled) throw new Error(`AI 配置「${llm.name}」未启用`)
   if (llm.model.trim() === '') throw new Error(`AI 配置「${llm.name}」未填写模型`)
-  if (images.length === 0) throw new Error('图片识别至少需要一张待识别图片')
+  if (sourceImages.length === 0) throw new Error('图片识别至少需要一张待识别图片')
+  const initial = await prepareVisionImages(sourceImages)
+  let images = initial.images
+  const preparationLogs = [...initial.logs]
   const references = images.filter(image => image.role === 'reference')
   const inputs = images.filter(image => image.role === 'input')
   if (inputs.length === 0) throw new Error('图片识别至少需要一张待识别图片')
@@ -949,34 +974,57 @@ async function recognizeImage(
   const comparisonSection = references.length === 0
     ? '\n\n本次没有参考图片。请直接观察全部待识别图片，并根据可见内容独立判断每个候选场景；comparisons 可以为空。'
     : `\n\n本次共有 ${references.length} 张参考图片。参考图片是对比基准，待识别图片是需要判断的内容。请为每张待识别图片至少返回 1 条 comparison。若有多张参考图，可以把同一张待识别图片分别与不同参考图对比；不要对同一张待识别图片和同一张参考图重复返回。\n图片对比要求：${comparisonPrompt.trim() || '比较图片中可见的主体、结构、配件和差异，忽略无关背景。'}`
-  const imageContent = images.flatMap(image => [
-    { type: 'text' as const, text: image.role === 'reference' ? `参考图片：${image.label}` : `待识别图片：${image.label}` },
-    { type: 'image_url' as const, image_url: { url: image.dataUrl } },
-  ])
-  const messages = [
-    new SystemMessage('你是严格的图片对比和场景判断器。全部待识别图片共同描述同一个业务对象，必须综合判断，只能依据可见内容和用户要求，不得猜测。先逐张观察，再提取与图片对比要求有关的可见差异。必须对“每一张待识别图片 × 每一个候选场景”分别返回一条 imageCaseEvaluations，不能只给整组图片一个笼统结论；branch 必须原样使用完整分支 ID。matched=true 表示该图片提供支持场景的明确证据；contradicts=true 仅表示该图片存在足以排除整组图片属于该场景的明确反证。看不到相关内容、角度不同、只有包装或无法判断时，应将 matched 和 contradicts 都设为 false，不能把缺少证据当作反证。例如：产品本体图会反驳“仅包装”，但包装图不会反驳“产品损坏”，因为包装图只是无法观察产品。即使某张图片已提供支持，也不得跳过其他场景或图片。图片无法与参考图比较只影响 comparisons，不阻止依据自身可见内容判断场景。程序将按“至少一张支持且没有一张明确反驳”聚合整组结果，再按配置优先级选路。顶层必须且只能包含 comparisonStatus、comparisonSummary、comparisons、imageCaseEvaluations。comparisons 每项必须包含 inputImageIndex、referenceImageIndex、comparable、reason、differences；同一张待识别图片可以对应多张参考图，但同一对图片不要重复。differences 每项必须包含 location、description、evidence。imageCaseEvaluations 每项必须包含 inputImageIndex、branch、matched、contradicts、confidence、evidence。禁止使用 image、selectedReferenceImage、subject、visibleSimilarities、visibleDifferences 等其他字段。必须返回完整闭合的 JSON，不要输出 Markdown、额外文字或思考过程。'),
-    new HumanMessage({ content: [
-      { type: 'text', text: `${instruction.trim() ? `统一要求：${instruction.trim()}\n\n` : ''}待识别图片共 ${inputs.length} 张。${comparisonSection}\n\n候选场景：\n${branches}\n\n请返回差异结果，并逐张判断全部 ${cases.length} 个候选场景，共返回 ${inputs.length * cases.length} 条 imageCaseEvaluations。` },
-      ...imageContent,
-    ] }),
-  ]
-  try {
-    const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'jsonMode' }).invoke(messages)
-    return aggregateImageDecision(requireImageDecision(raw, 'JSON Mode'), cases)
-  } catch (jsonModeError) {
+  const buildMessages = (images: readonly VisionImageInput[]) => {
+    const imageContent = images.flatMap(image => [
+      { type: 'text' as const, text: image.role === 'reference' ? `参考图片：${image.label}` : `待识别图片：${image.label}` },
+      { type: 'image_url' as const, image_url: { url: image.dataUrl } },
+    ])
+    return [
+      new SystemMessage('你是严格的图片对比和场景判断器。全部待识别图片共同描述同一个业务对象，必须综合判断，只能依据可见内容和用户要求，不得猜测。先逐张观察，再提取与图片对比要求有关的可见差异。必须对“每一张待识别图片 × 每一个候选场景”分别返回一条 imageCaseEvaluations，不能只给整组图片一个笼统结论；branch 必须原样使用完整分支 ID。matched=true 表示该图片提供支持场景的明确证据；contradicts=true 仅表示该图片存在足以排除整组图片属于该场景的明确反证。看不到相关内容、角度不同、只有包装或无法判断时，应将 matched 和 contradicts 都设为 false，不能把缺少证据当作反证。例如：产品本体图会反驳“仅包装”，但包装图不会反驳“产品损坏”，因为包装图只是无法观察产品。即使某张图片已提供支持，也不得跳过其他场景或图片。图片无法与参考图比较只影响 comparisons，不阻止依据自身可见内容判断场景。程序将按“至少一张支持且没有一张明确反驳”聚合整组结果，再按配置优先级选路。顶层必须且只能包含 comparisonStatus、comparisonSummary、comparisons、imageCaseEvaluations。comparisons 每项必须包含 inputImageIndex、referenceImageIndex、comparable、reason、differences；同一张待识别图片可以对应多张参考图，但同一对图片不要重复。differences 每项必须包含 location、description、evidence。imageCaseEvaluations 每项必须包含 inputImageIndex、branch、matched、contradicts、confidence、evidence。禁止使用 image、selectedReferenceImage、subject、visibleSimilarities、visibleDifferences 等其他字段。必须返回完整闭合的 JSON，不要输出 Markdown、额外文字或思考过程。'),
+      new HumanMessage({ content: [
+        { type: 'text', text: `${instruction.trim() ? `统一要求：${instruction.trim()}\n\n` : ''}待识别图片共 ${inputs.length} 张。${comparisonSection}\n\n候选场景：\n${branches}\n\n请返回差异结果，并逐张判断全部 ${cases.length} 个候选场景，共返回 ${inputs.length * cases.length} 条 imageCaseEvaluations。` },
+        ...imageContent,
+      ] }),
+    ]
+  }
+  const invoke = async (images: readonly VisionImageInput[]): Promise<VisionRecognitionDecision> => {
+    const messages = buildMessages(images)
     try {
-      const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'functionCalling', strict: true }).invoke(messages)
-      return aggregateImageDecision(requireImageDecision(raw, 'Function Calling'), cases)
-    } catch (functionCallingError) {
+      const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'jsonMode' }).invoke(messages)
+      return aggregateImageDecision(requireImageDecision(raw, 'JSON Mode'), cases)
+    } catch (jsonModeError) {
+      if (isVisionImageLimitError(jsonModeError)) throw jsonModeError
       try {
-        const retryMessages = [...messages, new HumanMessage('上一次结构化输出失败。请压缩每条 reason、evidence 和 differences，只保留必要可见事实，并严格按照指定字段返回一个完整闭合的 JSON 对象。')]
-        const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision_retry', method: 'jsonMode' }).invoke(retryMessages)
-        return aggregateImageDecision(requireImageDecision(raw, 'JSON Mode 重试'), cases)
-      } catch (retryError) {
-        throw new Error(`图片识别结构化输出失败（JSON Mode：${imageCallError(jsonModeError, images, llm.apiKey)}；Function Calling：${imageCallError(functionCallingError, images, llm.apiKey)}；JSON Mode 重试：${imageCallError(retryError, images, llm.apiKey)}）`)
+        const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'functionCalling', strict: true }).invoke(messages)
+        return aggregateImageDecision(requireImageDecision(raw, 'Function Calling'), cases)
+      } catch (functionCallingError) {
+        if (isVisionImageLimitError(functionCallingError)) throw functionCallingError
+        try {
+          const retryMessages = [...messages, new HumanMessage('上一次结构化输出失败。请压缩每条 reason、evidence 和 differences，只保留必要可见事实，并严格按照指定字段返回一个完整闭合的 JSON 对象。')]
+          const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision_retry', method: 'jsonMode' }).invoke(retryMessages)
+          return aggregateImageDecision(requireImageDecision(raw, 'JSON Mode 重试'), cases)
+        } catch (retryError) {
+          if (isVisionImageLimitError(retryError)) throw retryError
+          throw new Error(`图片识别结构化输出失败（JSON Mode：${imageCallError(jsonModeError, images, llm.apiKey)}；Function Calling：${imageCallError(functionCallingError, images, llm.apiKey)}；JSON Mode 重试：${imageCallError(retryError, images, llm.apiKey)}）`)
+        }
       }
     }
   }
+  let decision: VisionRecognitionDecision
+  try { decision = await invoke(images) }
+  catch (error) {
+    if (!isVisionImageLimitError(error)) throw error
+    preparationLogs.push('模型报告图片尺寸超限，已进一步缩图后重试一次；不对原图重复切换输出格式')
+    const smaller = await prepareVisionImages(images, { patchBudget: 6000, maxEdge: 4096, forceScale: 0.5 })
+    images = smaller.images
+    preparationLogs.push(...smaller.logs)
+    try { decision = await invoke(images) }
+    catch (retryError) {
+      if (isVisionImageLimitError(retryError)) throw new Error(`图片已自动缩小并重试，仍超过模型图片限制，请裁剪关键区域或减少图片数量后重试。${imageCallError(retryError, images, llm.apiKey)}`)
+      throw retryError
+    }
+  }
+  return preparationLogs.length ? { ...decision, preparationLogs } : decision
 }
 
 /** A driver for API/logic-only workflows; it does not start Chromium. */
@@ -987,6 +1035,7 @@ export function createHttpOnlyDriver(): BrowserDriver {
     async openPage(url: string): Promise<void> { baseUrl = url },
     async click(): Promise<void> { noPage() },
     async type(): Promise<void> { noPage() },
+    async downloadFile() { return noPage() },
     async uploadFileFromUrl(): Promise<{ fileName: string; mimeType: string; size: number }> { return noPage() },
     async extract(): Promise<string> { return noPage() },
     async waitFor(): Promise<void> { noPage() },
@@ -1303,6 +1352,14 @@ function createDriver(page: Page): BrowserDriver {
     async waitForResponse(config): Promise<{ data: JsonValue; url: string; method: string; status: number }> {
       return waitForBufferedPageResponse(responseBuffer, config)
     },
+    downloadFile: async (selector, timeoutMs, maxBytes, signal) => {
+      const deadline = Date.now() + timeoutMs
+      return capturePageFile(page, async () => {
+        const remaining = (): number => Math.max(1, deadline - Date.now())
+        const target = await resolveTargetLocator(page, selector, remaining())
+        await target.click({ timeout: remaining() })
+      }, { timeoutMs, maxBytes, signal })
+    },
     requestApi: config => requestApiDirect(config, page.url()),
     generateText,
     generateAgent,
@@ -1410,8 +1467,12 @@ function createDriver(page: Page): BrowserDriver {
     async hover(selector: string, timeoutMs = 30_000): Promise<void> {
       await (await resolveTargetLocator(page, selector, timeoutMs)).hover({ timeout: timeoutMs })
     },
-    async type(selector: string, text: string, timeoutMs = 30_000, inputMode: 'replace' | 'append' = 'replace'): Promise<void> {
+    async type(selector: string, text: string, timeoutMs = 30_000, inputMode: 'replace' | 'append' = 'replace', inputFormat: 'text' | 'html' = 'text'): Promise<void> {
       const target = await resolveTargetLocator(page, selector, timeoutMs)
+      if (inputFormat === 'html') {
+        await target.waitFor({ state: 'visible', timeout: timeoutMs })
+        if (await typeRichContent(target, text, inputMode === 'append')) return
+      }
       await typeIntoLocator(target, text, timeoutMs, inputMode)
     },
     async uploadFileFromUrl(selector: string, url: string, timeoutMs = 30_000, triggerSelector?: string): Promise<{ fileName: string; mimeType: string; size: number }> {

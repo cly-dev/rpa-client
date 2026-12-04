@@ -1,0 +1,259 @@
+--- a/src/webhooks/webhooks.service.ts
++++ b/src/webhooks/webhooks.service.ts
+@@ -1,3 +1,5 @@
++import { robotContent } from './rich-notification';
++import { summaryDeliveries } from './summary-deliveries';
+ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+ import { Prisma, WorkflowExecution } from '@prisma/client';
+ import { lookup } from 'node:dns/promises';
+@@ -6,7 +8,7 @@
+ import type { WorkflowGraph } from '../workflows/workflow.types';
+ import { notificationContentError, notificationContentReferences, renderNotificationContent, renderWebhookBody, validDingTalkRobotUrl } from './webhook-body-template';
+ 
+-export type WebhookDestination = { id?: string; url: string; bodyTemplate?: string; provider?: 'generic' | 'dingtalk'; messageTemplate?: string; prefixTemplate?: string };
++export type WebhookDestination = { summary?: boolean; id?: string; url: string; bodyTemplate?: string; provider?: 'generic' | 'dingtalk'; messageTemplate?: string; prefixTemplate?: string };
+ 
+ function prependNotificationPrefix(prefix: string, content: string): string {
+   const body = content.trim();
+@@ -148,7 +150,7 @@
+     const nodeMessage = statusMessage || (typeof notifications?.messageTemplate === 'string' ? notifications.messageTemplate.trim() : '');
+     const targetIds = this.record(notifications?.destinationIds)?.[key];
+     const ids = Array.isArray(targetIds) ? targetIds.filter((id): id is string => typeof id === 'string') : undefined;
+-    return this.configuredDestinations(graph, ids).map(item => ({ ...item, messageTemplate: nodeMessage || undefined }));
++    return this.configuredDestinations(graph, ids).map(item => ({ ...item, ...(notifications?.summary === true ? { summary: true } : {}), messageTemplate: nodeMessage || undefined }));
+   }
+ 
+   async destinationForNode(execution: WorkflowExecution, expandedNodeId: string, eventType: string): Promise<WebhookDestination | undefined> {
+@@ -202,7 +204,7 @@
+       if (config.messageTemplate?.trim()) {
+         try {
+           const content = renderNotificationContent(config.messageTemplate, defaultPayload, values);
+-          if (content.trim()) payload = { msgtype: 'text', text: { content } };
++          if (content.trim()) payload = robotContent(content);
+         } catch { /* Keep the default notification for malformed older revisions. */ }
+       }
+       if (config.prefixTemplate?.trim()) {
+@@ -219,13 +221,52 @@
+       }
+     }
+     if (config.provider === 'dingtalk') payload = appendFailureDetails(payload, event);
+-    return { executionId: execution.id, eventKey, eventType: event.type, url: config.url, payload };
++    return { executionId: execution.id, eventKey, eventType: event.type, url: config.url, ...(config.summary ? { status: 'buffered', payload: { provider: config.provider ?? 'generic', deliveryPayload: payload } } : { payload }) };
++  }
++
++  /** A durable outbox: paused/reviewing executions keep their messages buffered across restarts. */
++  async flushSummaries(): Promise<void> {
++    const candidates = await this.prisma.webhookDelivery.findMany({
++      where: { status: 'buffered' }, distinct: ['executionId'], select: { executionId: true },
++    });
++    const terminal = ['succeeded', 'failed', 'cancelled', 'interrupted'];
++    const roots = new Set<string>();
++    for (const candidate of candidates) {
++      let run = await this.prisma.workflowExecution.findUnique({ where: { id: candidate.executionId } });
++      const seen = new Set<string>();
++      while (run?.parentExecutionId && !seen.has(run.id)) {
++        seen.add(run.id);
++        run = await this.prisma.workflowExecution.findUnique({ where: { id: run.parentExecutionId } });
++      }
++      if (run && !run.parentExecutionId && terminal.includes(run.status)) roots.add(run.id);
++    }
++    for (const executionId of roots) {
++      await this.prisma.$transaction(async tx => {
++        // Serialize workers across service instances; enqueue and consume atomically.
++        await tx.$queryRaw`SELECT id FROM rpa_workflow_executions WHERE id = ${executionId} FOR UPDATE`;
++        const root = await tx.workflowExecution.findUnique({ where: { id: executionId } });
++        if (!root || !terminal.includes(root.status)) return;
++        const ids = new Set([executionId]);
++        let frontier = [executionId];
++        while (frontier.length) {
++          const children = await tx.workflowExecution.findMany({ where: { parentExecutionId: { in: frontier } }, select: { id: true } });
++          frontier = children.map(child => child.id).filter(id => !ids.has(id));
++          for (const id of frontier) ids.add(id);
++        }
++        const messages = await tx.webhookDelivery.findMany({ where: { executionId: { in: [...ids] }, status: 'buffered' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
++        if (!messages.length) return;
++        const summaries = summaryDeliveries(executionId, messages);
++        if (summaries.length) await tx.webhookDelivery.createMany({ data: summaries, skipDuplicates: true });
++        await tx.webhookDelivery.updateMany({ where: { id: { in: messages.map(message => message.id) }, status: 'buffered' }, data: { status: 'summarized' } });
++      });
++    }
+   }
+ 
+   private async drain(): Promise<void> {
+     if (this.draining) return;
+     this.draining = true;
+     try {
++      await this.flushSummaries().catch(() => { /* Retry summary assembly next poll; realtime delivery remains available. */ });
+       const jobs = await this.prisma.webhookDelivery.findMany({ where: { status: 'pending', nextAttemptAt: { lte: new Date() } }, orderBy: { createdAt: 'asc' }, take: 20 });
+       await Promise.all(jobs.map(async job => {
+         const claimed = await this.prisma.webhookDelivery.updateMany({ where: { id: job.id, status: 'pending' }, data: { status: 'sending', attempts: { increment: 1 } } });
+@@ -285,7 +326,7 @@
+       : (dingTalkText(event as Prisma.InputJsonObject).text as { content: string }).content;
+     const prefix = value.prefixTemplate?.trim() ? renderNotificationContent(value.prefixTemplate, event, sampleValues).trim() : '';
+     const body = content.trim() || 'RPA Webhook 测试通知';
+-    await this.send(value.url, { msgtype: 'text', text: { content: prefix ? prependNotificationPrefix(prefix, body) : body } });
++    await this.send(value.url, robotContent(prefix ? prependNotificationPrefix(prefix, body) : body) as Prisma.JsonObject);
+     return { message: '测试通知已发送，变量使用了示例值' };
+   }
+ }
+--- /dev/null
++++ b/src/webhooks/summary-deliveries.ts
+@@ -0,0 +1,40 @@
++import { createHash } from 'node:crypto';
++import { Prisma } from '@prisma/client';
++
++type BufferedMessage = { id: string; url: string; payload: Prisma.JsonValue };
++
++/** Bound robot text by UTF-8 bytes without dropping text or splitting surrogate pairs. */
++function splitText(text: string, limit = 15000): string[] {
++  const chunks: string[] = [];
++  let chunk = '', bytes = 0;
++  for (const char of text) {
++    const size = Buffer.byteLength(char);
++    if (bytes + size > limit) { chunks.push(chunk); chunk = ''; bytes = 0; }
++    chunk += char; bytes += size;
++  }
++  if (chunk) chunks.push(chunk);
++  return chunks;
++}
++
++export function summaryDeliveries(executionId: string, messages: BufferedMessage[]): Prisma.WebhookDeliveryCreateManyInput[] {
++  const groups = new Map<string, BufferedMessage[]>();
++  for (const message of messages) {
++    const wrapper = message.payload as { provider?: string };
++    const key = JSON.stringify([message.url, wrapper.provider ?? 'generic']);
++    groups.set(key, [...(groups.get(key) ?? []), message]);
++  }
++  return [...groups.values()].flatMap(group => {
++    const entries = group.map(message => message.payload as { provider?: string; deliveryPayload: Prisma.InputJsonObject });
++    const digest = createHash('sha256').update(group.map(message => message.id).join('\n')).digest('hex');
++    const key = `${executionId}:summary:${digest}`;
++    const markdown = entries.some(entry => entry.deliveryPayload.msgtype === 'markdown');
++    const bodies: Prisma.InputJsonObject[] = entries[0].provider === 'dingtalk'
++      ? splitText(entries.map(entry => {
++          const payload = entry.deliveryPayload;
++          if (payload.msgtype === 'markdown') return String((payload.markdown as { text?: string })?.text ?? '');
++          return String((payload.text as { content?: string })?.content ?? JSON.stringify(payload));
++        }).join('\n\n──────────\n\n')).map(content => markdown ? { msgtype: 'markdown', markdown: { title: 'RPA 消息汇总', text: content } } : { msgtype: 'text', text: { content } })
++      : [{ eventId: key, eventType: 'workflow.summary', executionId, messages: entries.map(entry => entry.deliveryPayload) }];
++    return bodies.map((payload, index) => ({ executionId, eventKey: `${key}:${index}`, eventType: 'workflow.summary', url: group[0].url, payload }));
++  });
++}
+--- /dev/null
++++ b/src/webhooks/summary-deliveries.spec.ts
+@@ -0,0 +1,87 @@
++import { WebhooksService } from './webhooks.service';
++import { summaryDeliveries } from './summary-deliveries';
++import { robotContent } from './rich-notification';
++
++const execution = { id: 'run', workflowId: 'wf', workflowVersion: 1, workflowName: '测试', status: 'running' };
++const destination = { url: 'https://example.com/hook', provider: 'dingtalk' as const };
++function message(id: string, text: string, url = destination.url) {
++  return { id, url, payload: { provider: 'dingtalk', deliveryPayload: { msgtype: 'text', text: { content: text } } } };
++}
++
++describe('per-node summary delivery', () => {
++  it('keeps immediate delivery as default and renders frozen variable values into buffered messages', async () => {
++    const prisma = { workflowRevision: { findUnique: jest.fn().mockResolvedValue({ graph: { nodes: [
++      { id: 'live', notifications: { onSuccess: true } },
++      { id: 'deferred', notifications: { onSuccess: true, summary: true, messageTemplate: '金额 {{amount}}' } },
++    ], webhook: { ...destination } } }) } };
++    const service = new WebhooksService(prisma as never);
++    const live = (await service.destinationsForNode(execution as never, 'live', 'node.succeeded'))[0];
++    const deferred = (await service.destinationsForNode(execution as never, 'deferred', 'node.succeeded'))[0];
++    expect(live.summary).toBeUndefined();
++    expect(deferred.summary).toBe(true);
++    expect(service.delivery(execution as never, live, { key: 'live', type: 'node.succeeded' }).status).toBeUndefined();
++    const buffered = service.delivery(execution as never, deferred, { key: 'deferred', type: 'node.succeeded', values: { amount: 33.99 } });
++    expect(buffered).toMatchObject({ status: 'buffered', payload: { deliveryPayload: { text: { content: '金额 33.99' } } } });
++  });
++
++  it('merges in event order per target, with stable retry keys and a generic envelope', () => {
++    const result = summaryDeliveries('run', [message('a', '第一条'), message('b', '第二条'), message('c', '其他群', 'https://example.com/other')]);
++    expect(result).toHaveLength(2);
++    expect(result[0].payload).toMatchObject({ text: { content: '第一条\n\n──────────\n\n第二条' } });
++    expect(summaryDeliveries('run', [message('a', '第一条'), message('b', '第二条')])[0].eventKey).toBe(result[0].eventKey);
++    expect(summaryDeliveries('run', [{ id: 'g', url: destination.url, payload: { provider: 'generic', deliveryPayload: { amount: 10 } } }])[0].payload)
++      .toMatchObject({ eventType: 'workflow.summary', messages: [{ amount: 10 }] });
++  });
++
++  it('splits long robot messages by bytes without losing Unicode content', () => {
++    const content = '中文🚗'.repeat(5000);
++    const result = summaryDeliveries('run', [message('long', content)]);
++    const chunks = result.map(item => (item.payload as { text: { content: string } }).text.content);
++    expect(chunks.length).toBeGreaterThan(1);
++    expect(chunks.join('')).toBe(content);
++    expect(chunks.every(chunk => Buffer.byteLength(chunk) <= 15000)).toBe(true);
++  });
++
++  it('does not flush during execution or approval, then merges continuation messages exactly once', async () => {
++    let status = 'running';
++    let buffered = [message('a', '主流程'), message('b', '审批续跑')].map((item, index) => ({ ...item, executionId: index ? 'child' : 'run' }));
++    const generated: unknown[] = [];
++    const workflowExecution = {
++      findUnique: jest.fn(async ({ where }: any) => where.id === 'child' ? { ...execution, id: 'child', status: 'succeeded', parentExecutionId: 'run' } : { ...execution, status }),
++      findMany: jest.fn(async ({ where }: any) => where.parentExecutionId.in.includes('run') ? [{ id: 'child' }] : []),
++    };
++    const webhookDelivery = {
++      findMany: jest.fn(async (args: any) => args.distinct ? buffered.map(item => ({ executionId: item.executionId })) : buffered),
++      createMany: jest.fn(async ({ data }: any) => { generated.push(...data); return { count: data.length }; }),
++      updateMany: jest.fn(async () => { buffered = []; return { count: 2 }; }),
++    };
++    const tx = { workflowExecution, webhookDelivery, $queryRaw: jest.fn() };
++    const prisma = { ...tx, $transaction: jest.fn(async (fn: any) => fn(tx)) };
++    const service = new WebhooksService(prisma as never);
++    await service.flushSummaries();
++    expect(generated).toHaveLength(0);
++    status = 'waiting_approval'; await service.flushSummaries();
++    expect(generated).toHaveLength(0);
++    status = 'succeeded'; await service.flushSummaries();
++    expect(generated).toHaveLength(1);
++    expect(generated[0]).toMatchObject({ executionId: 'run', payload: { text: { content: expect.stringContaining('审批续跑') } } });
++    await service.flushSummaries();
++    expect(generated).toHaveLength(1);
++  });
++
++  it.each(['failed', 'cancelled', 'interrupted'])('flushes buffered messages when the root is %s', async status => {
++    const webhookDelivery = { findMany: jest.fn(async (args: any) => args.distinct ? [{ executionId: 'run' }] : [message('a', '消息')]), createMany: jest.fn(), updateMany: jest.fn() };
++    const tx = { webhookDelivery, workflowExecution: { findUnique: jest.fn(async () => ({ ...execution, status })), findMany: jest.fn(async () => []) }, $queryRaw: jest.fn() };
++    const service = new WebhooksService({ ...tx, $transaction: async (fn: any) => fn(tx) } as never);
++    await service.flushSummaries(); expect(webhookDelivery.createMany).toHaveBeenCalledTimes(1);
++  });
++
++  it('converts rich content for robots while preserving plain text behavior', () => {
++    expect(robotContent('Hello {{orderId}}')).toEqual({ msgtype: 'text', text: { content: 'Hello {{orderId}}' } });
++    const rich = robotContent('<p>Hello <strong>A &amp; B</strong></p><p>Please confirm.</p><script>bad()</script>');
++    expect(rich).toEqual({ msgtype: 'markdown', markdown: { title: 'RPA 通知', text: 'Hello **A & B**\nPlease confirm.' } });
++    const service = new WebhooksService({} as never);
++    const delivery = service.delivery(execution as never, { ...destination, summary: true, messageTemplate: '<p><strong>{{name}}</strong></p>' }, { key: 'rich', type: 'node.succeeded', values: { name: '测试' } });
++    expect(delivery).toMatchObject({ status: 'buffered', payload: { deliveryPayload: { msgtype: 'markdown' } } });
++  });
++});
+--- /dev/null
++++ b/src/webhooks/rich-notification.ts
+@@ -0,0 +1,25 @@
++import { Prisma } from '@prisma/client';
++
++/** Convert the editor's HTML to DingTalk's supported markdown without sending raw markup. */
++export function robotContent(content: string): Prisma.InputJsonObject {
++  if (!/<\/?(?:p|div|br|strong|b|em|i|u|s|h[1-4]|ul|ol|li|blockquote|table|tr|td|a)(?:\s|\/?>)/i.test(content)) {
++    return { msgtype: 'text', text: { content } };
++  }
++  const text = content
++    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
++    .replace(/<a\b[^>]*href="(https?:\/\/[^"<>]+)"[^>]*>([\s\S]*?)<\/a>/gi, '[$2]($1)')
++    .replace(/<\/?(?:strong|b)\b[^>]*>/gi, '**')
++    .replace(/<\/?(?:em|i)\b[^>]*>/gi, '*')
++    .replace(/<li\b[^>]*>/gi, '\n- ')
++    .replace(/<br\s*\/?>|<\/(?:p|div|h[1-4]|li|tr|blockquote)>/gi, '\n')
++    .replace(/<\/(?:td|th)>/gi, ' | ')
++    .replace(/<[^>]*>/g, '')
++    .replace(/&(?:amp|lt|gt|quot|apos|nbsp);|&#(?:x[0-9a-f]+|\d+);/gi, entity => {
++      const names: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&nbsp;': ' ' };
++      if (names[entity.toLowerCase()] !== undefined) return names[entity.toLowerCase()];
++      const hex = entity.toLowerCase().startsWith('&#x');
++      const code = parseInt(entity.slice(hex ? 3 : 2, -1), hex ? 16 : 10);
++      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
++    }).replace(/\n{3,}/g, '\n\n').trim();
++  return { msgtype: 'markdown', markdown: { title: 'RPA 通知', text } };
++}

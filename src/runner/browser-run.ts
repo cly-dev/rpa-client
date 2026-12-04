@@ -1,9 +1,11 @@
+import { isWorkflowFile } from '@graph/workflow-file.ts'
+import { executeParallelTasks } from './parallel-tasks.ts'
 import { NODE_CATALOG, newId } from '@graph/catalog.ts'
 import { approvalOutputName } from '../graph/approval-outputs.ts'
 import { FileDownloadError } from './file-download.ts'
 import { safeErrorMessage } from './error-message.ts'
 import { reviewOutputs, approvalReviewFromPrompt } from '../graph/approval-review.ts'
-import type { AgentOutputField, ElementLocator, JsonValue, ListRowMatchedAction, LoopConditionClause, NodeOutputs, WorkflowGraph, WorkflowNode, WorkflowLlmConfig } from '@graph/types.ts'
+import type { AgentOutputField, ElementLocator, JsonValue, ListRowMatchedAction, LoopConditionClause, NodeOutputs, WorkflowGraph, WorkflowNode, WorkflowLlmConfig, WorkflowFileReference } from '@graph/types.ts'
 import { asText, walkJsonPath, walkPath } from './bindings.ts'
 import { walkGraph, type RunHandlers, type RunState, type StepResult } from './walk.ts'
 import { assignVariable, initialContextValues, resolveBindingInContext, resolveExpression, resolveRequestBody, resolveRequestBodyPreview, runtimeInputValues, type WorkflowContext } from './context.ts'
@@ -53,6 +55,7 @@ export interface VisionImageCaseEvaluation extends VisionCaseEvaluation {
 }
 
 export interface VisionRecognitionDecision {
+  readonly preparationLogs?: readonly string[]
   readonly comparisonStatus: 'completed' | 'partially_comparable' | 'not_comparable'
   readonly comparisonSummary: string
   readonly comparisons: readonly VisionComparison[]
@@ -92,13 +95,16 @@ export interface ListRowOperationResult {
   readonly deletedKeys: readonly string[]
 }
 
+export type ResolvedApiFormField = { readonly name: string; readonly type: 'text'; readonly value: string } | { readonly name: string; readonly type: 'file'; readonly file: WorkflowFileReference }
+
 export interface BrowserDriver {
+  downloadFile?(selector: string, timeoutMs: number, maxBytes: number, signal?: AbortSignal): Promise<WorkflowFileReference>
   openPage(url: string, timeoutMs?: number): Promise<void>
   hover?(selector: string, timeoutMs?: number): Promise<void>
   click(selector: string, timeoutMs?: number): Promise<void>
   waitUntilEnabled?(selector: string, timeoutMs?: number): Promise<void>
   selectOption?(selector: string, value: string, timeoutMs?: number): Promise<void>
-  type(selector: string, text: string, timeoutMs?: number, inputMode?: 'replace' | 'append'): Promise<void>
+  type(selector: string, text: string, timeoutMs?: number, inputMode?: 'replace' | 'append', inputFormat?: 'text' | 'html'): Promise<void>
   uploadFileFromUrl?(selector: string, url: string, timeoutMs?: number, triggerSelector?: string): Promise<{ fileName: string; mimeType: string; size: number }>
   extract(selector: string): Promise<string>
   extractList?(rowSelector: string, fields: readonly { name: string; selector: string; attribute?: string }[]): Promise<readonly Record<string, import('@graph/types.ts').JsonValue>[]>
@@ -119,10 +125,12 @@ export interface BrowserDriver {
   onUrlChange?(listener: (url: string) => void): () => void
   currentTitle?(): Promise<string>
   waitForResponse?(config: { urlPattern: string; matchMode: 'contains' | 'equals' | 'regex'; method: string; responseType: 'json' | 'text'; requestParams?: readonly { name: string; value: string }[]; timeoutMs: number }): Promise<{ data: import('@graph/types.ts').JsonValue; url: string; method: string; status: number }>
-  requestApi?(config: { url: string; method: string; queryParams?: readonly { name: string; value: string }[]; headers?: readonly { name: string; value: string }[]; body: string; responseType: 'json' | 'text'; timeoutMs: number }): Promise<{ data: import('@graph/types.ts').JsonValue; url: string; status: number }>
+  requestApi?(config: { url: string; method: string; queryParams?: readonly { name: string; value: string }[]; headers?: readonly { name: string; value: string }[]; body: string; bodyType?: 'raw' | 'multipart'; formFields?: readonly ResolvedApiFormField[]; signal?: AbortSignal; responseType: 'json' | 'text'; timeoutMs: number }): Promise<{ data: import('@graph/types.ts').JsonValue; url: string; status: number }>
 }
 
 export interface BrowserRunOptions {
+  /** Parallel tasks must join their approvals before committing outputs. */
+  readonly blockingApprovals?: boolean
   readonly executionId?: string
   readonly inputs?: Readonly<Record<string, JsonValue>>
   readonly variables?: Readonly<Record<string, JsonValue>>
@@ -523,6 +531,17 @@ async function liveStep(
       return { message: `已捕获接口响应并写入 ${outputName}`, logs: [`接口请求：${response.method} ${redactLogUrl(response.url)}`, `接口响应：HTTP ${response.status}`, `接口原始返回：\n${formatLogValue(response.data)}`, config.jsonPath.trim() === '' ? '未配置主 JSON 路径，主变量保留完整响应' : `主变量路径：${config.jsonPath}`, ...(config.fields ?? []).filter(field => field.name.trim() !== '').map(field => `字段变量：${field.name} ← ${field.path}`)], outputs }
     }, driver, context, config.timeoutMs + 1_000)
   }
+  if (node.config.type === 'file-download') {
+    const config = node.config
+    if (!driver.downloadFile) throw new Error('当前浏览器驱动不支持页面文件下载')
+    return attempt(node, async (): Promise<StepResult> => {
+      const selector = String(resolveExpression(config.selector, context))
+      if (!selector.trim()) throw new Error('请配置文件下载按钮')
+      if (!Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0 || !Number.isFinite(config.maxSizeMb) || config.maxSizeMb < 1 || config.maxSizeMb > 1024) throw new Error('下载超时或文件大小上限无效')
+      const file = await driver.downloadFile!(selector, config.timeoutMs, config.maxSizeMb * 1024 * 1024)
+      return { message: `已下载文件「${file.fileName}」`, logs: [`文件大小：${file.size} 字节；类型：${file.mimeType}`, `文件暂存至 ${file.expiresAt}，仅在当前设备可用`], outputs: { [config.outputName || 'downloadedFile']: file } }
+    }, driver, context, config.timeoutMs + 1000)
+  }
   if (node.config.type === 'api-request') {
     if (driver.requestApi === undefined) throw new Error('当前浏览器驱动不支持接口请求')
     const config = node.config
@@ -531,12 +550,25 @@ async function liveStep(
       const url = String(resolveExpression(config.url, context))
       const queryParams = resolvePairs(config.queryParams)
       const visibleQuery = queryParams.map(item => ({ name: item.name, value: SENSITIVE_LOG_KEY.test(item.name) ? '******' : item.value }))
-      const bodyPreview = resolveRequestBodyPreview(config.body, context)
+      const multipart = config.bodyType === 'multipart'
+      const formFields: ResolvedApiFormField[] | undefined = multipart ? (config.formFields ?? []).map(field => {
+        const bound = resolveBindingInContext(field.value, context)
+        const value = typeof bound === 'string' ? resolveExpression(bound, context) : bound
+        if (!field.name.trim()) throw new Error('上传表单字段名称不能为空')
+        if (field.type === 'file') {
+          if (!isWorkflowFile(value)) throw new Error(`文件字段「${field.name}」需要选择完整的下载文件变量`)
+          return { name: field.name, type: 'file', file: value }
+        }
+        return { name: field.name, type: 'text', value: asText(value) }
+      }) : undefined
+      if (multipart && (['GET', 'HEAD'].includes(config.method.toUpperCase()) || !formFields?.length)) throw new Error('文件表单需要 POST、PUT、PATCH 等方法并配置表单字段')
+      const bodyPreview = multipart ? '' : resolveRequestBodyPreview(config.body, context)
       const sentBody = !['GET', 'HEAD'].includes(config.method.toUpperCase()) && bodyPreview.trim() !== ''
       trace(`请求接口：${config.method} ${redactLogUrl(url)}`)
       trace(`请求参数（Query）：${visibleQuery.length === 0 ? '（无）' : formatLogValue(JSON.stringify(visibleQuery))}`)
-      trace(`请求参数（Body）：${sentBody ? `\n${formatLogValue(bodyPreview, 12_000)}` : '（未发送）'}`)
-      const request = { url, method: config.method, queryParams, headers: resolvePairs(config.headers), body: resolveRequestBody(config.body, context), responseType: config.responseType, timeoutMs: config.timeoutMs }
+      if (multipart) trace(`请求参数（文件表单）：${formFields?.map(field => `${field.name}（${field.type === 'file' ? `文件：${field.file.fileName}` : '文本'}）`).join('、')}`)
+      else trace(`请求参数（Body）：${sentBody ? `\n${formatLogValue(bodyPreview, 12_000)}` : '（未发送）'}`)
+      const request = { url, method: config.method, queryParams, headers: resolvePairs(config.headers), body: multipart ? '' : resolveRequestBody(config.body, context), ...(multipart ? { bodyType: 'multipart' as const, formFields } : {}), responseType: config.responseType, timeoutMs: config.timeoutMs }
       let response: Awaited<ReturnType<NonNullable<BrowserDriver['requestApi']>>>
       try { response = await driver.requestApi!(request) }
       catch (error) {
@@ -659,7 +691,7 @@ async function liveStep(
       const matchedImages = decision.imageCaseEvaluations.filter(candidate => candidate.branch === `case-${item.id}` && candidate.matched).map(candidate => candidate.inputImageIndex)
       return `场景判断「${item.name}」：${evaluation?.matched === true ? `命中（图片 ${matchedImages.join('、')}）` : '不命中'}（置信度 ${Math.round((evaluation?.confidence ?? 0) * 100)}%）`
     })
-    return { message: `已综合识别 ${imageSources.length} 张图片，进入「${label}」${reason ? `：${reason}` : ''}`, branch, outputs: { [outputName]: result }, logs: [`本节点最多识别 ${maxImages} 张待识别图片`, ...evaluationLogs, `图片识别实际分支：${branch}`] }
+    return { message: `已综合识别 ${imageSources.length} 张图片，进入「${label}」${reason ? `：${reason}` : ''}`, branch, outputs: { [outputName]: result }, logs: [`本节点最多识别 ${maxImages} 张待识别图片`, ...(decision.preparationLogs ?? []), ...evaluationLogs, `图片识别实际分支：${branch}`] }
   }
   if (node.config.type === 'condition') {
     const check = async (): Promise<{ matched: boolean; message: string }> => {
@@ -903,7 +935,8 @@ async function liveStep(
             }
             const inputMode = step.inputMode ?? 'replace'
             trace(`页面步骤 ${stepIndex + 1}/${config.steps.length} 输入方式：${inputMode === 'append' ? '拼接到原内容后面' : '替换原内容'}`)
-            await driver.type(String(resolveExpression(selectorText(step.selector), context)), text, node.execution.timeoutMs, inputMode)
+            if (step.inputFormat === 'html') await driver.type(String(resolveExpression(selectorText(step.selector), context)), text, node.execution.timeoutMs, inputMode, 'html')
+            else await driver.type(String(resolveExpression(selectorText(step.selector), context)), text, node.execution.timeoutMs, inputMode)
           }
           if (step.type === 'upload') {
             if (driver.uploadFileFromUrl === undefined) throw new Error('当前浏览器驱动不支持从链接上传文件')
@@ -1096,7 +1129,8 @@ export async function runBrowser(
   handlers: RunHandlers,
   options: BrowserRunOptions = {},
 ): Promise<RunState> {
-  const runnableGraph = expandSubflows(graph, options.subflows ?? [])
+  const expandedGraph = expandSubflows(graph, options.subflows ?? [])
+  const runnableGraph = options.blockingApprovals ? {...expandedGraph,nodes:expandedGraph.nodes.map(node=>node.config.type==='approval'?{...node,config:{...node.config,executionMode:'blocking' as const}}:node)} : expandedGraph
   const resumeEdge = options.resumeApproval === undefined ? undefined : runnableGraph.edges.find(edge => edge.sourceNodeId === options.resumeApproval!.nodeId && edge.sourcePort === options.resumeApproval!.decision)
   if (options.resumeApproval && !resumeEdge) throw new Error(`审批节点的「${options.resumeApproval.decision}」出口没有后续连线`)
   const resumedConfig = runnableGraph.nodes.find(node => node.id === options.resumeApproval?.nodeId)?.config
@@ -1172,12 +1206,16 @@ export async function runBrowser(
     return values
   }
   let latestState: RunState | undefined
+  let latestWalkState: RunState | undefined
+  const parallelLogs: import('./walk.ts').RunLogLine[] = []
+  const parallelOutputs = new Map<string, {name:string; value:JsonValue}>()
   const stopUrlListener = driver.onUrlChange?.(url => {
     context.page.url = url
     if (latestState !== undefined) handlers.onUpdate({ ...latestState, page: { ...context.page } })
   })
   const loops = new Map<string, LoopProgress>()
-  const state = await walkGraph(runnableGraph, {
+  let state: RunState
+  try { state = await walkGraph(runnableGraph, {
     ...handlers,
     onUpdate: next => {
       for (const [id, values] of Object.entries(next.outputs)) {
@@ -1186,9 +1224,11 @@ export async function runBrowser(
       }
       Object.assign(context.outputs, next.outputs)
       const logs = next.logs.map((log, index) => log.notificationEvent
-        ? { ...log, notificationValues: latestState?.logs[index]?.notificationValues ?? notificationValuesFor(log.nodeId, log.notificationEvent) }
+        ? { ...log, notificationValues: latestWalkState?.logs[index]?.notificationValues ?? notificationValuesFor(log.nodeId, log.notificationEvent) }
         : log)
-      latestState = { ...next, logs, inputs: { ...context.inputs }, variables: { ...context.variables }, page: { ...context.page } }
+      latestWalkState = { ...next, logs }
+      const taskOutputs = Object.fromEntries([...parallelOutputs].map(([id, item]) => [id, {[item.name]:item.value}]))
+      latestState = { ...next, outputs: {...next.outputs, ...taskOutputs}, logs: [...logs,...parallelLogs].sort((a,b)=>a.at-b.at), inputs: { ...context.inputs }, variables: { ...context.variables }, page: { ...context.page } }
       handlers.onUpdate(latestState)
     },
     requestApproval: handlers.requestApproval === undefined ? undefined : prompt => handlers.requestApproval!({ ...prompt, notificationValues: notificationValuesFor(prompt.nodeId) }),
@@ -1214,7 +1254,19 @@ export async function runBrowser(
   }, async (node, outputs) => {
     if (options.resumeApproval && node.type === 'approval') throw new Error('异步审批续跑分支暂不支持再次进入审批节点；请拆分为独立流程')
     const beforeUrl = context.page.url
-    const result = await liveStep(node, { ...initialOutputs, ...outputs }, driver, context, loops)
+    const result = node.config.type === 'parallel-tasks'
+      ? await executeParallelTasks({...node,config:node.config}, runnableGraph, context, driver, handlers, options, runBrowser, update => {
+          parallelLogs.push(...update.logs)
+          parallelOutputs.set(node.id, {name: node.config.type === 'parallel-tasks' ? node.config.outputName : '', value:update.result})
+          if (latestWalkState) {
+            const taskOutputs = Object.fromEntries([...parallelOutputs].map(([id,item])=>[id,{[item.name]:item.value}]))
+            const waiting = update.result && typeof update.result === 'object' && !Array.isArray(update.result) && (update.result as Record<string,JsonValue>).status === 'waiting-approval'
+            latestState = {...latestWalkState,status:waiting?'waiting-approval':latestWalkState.status,outputs:{...latestWalkState.outputs,...taskOutputs},logs:[...latestWalkState.logs,...parallelLogs].sort((a,b)=>a.at-b.at),inputs:{...context.inputs},variables:{...context.variables},page:{...context.page}}
+            handlers.onUpdate(latestState)
+          }
+        })
+      : await liveStep(node, { ...initialOutputs, ...outputs }, driver, context, loops)
+    parallelOutputs.delete(node.id)
     if (hasLoop) {
       if (node.type === 'for-each') {
         latestLoopCounts = {
@@ -1247,7 +1299,7 @@ export async function runBrowser(
     if (result.outputs !== undefined) {
       const updateTargets = new Map<string, string>()
       const config = node.config
-      if (config.type === 'api-request' || config.type === 'api-listen' || config.type === 'extract' || config.type === 'transform' || config.type === 'code' || config.type === 'agent' || config.type === 'image-recognition') {
+      if (config.type === 'file-download' || config.type === 'api-request' || config.type === 'api-listen' || config.type === 'extract' || config.type === 'transform' || config.type === 'code' || config.type === 'agent' || config.type === 'image-recognition') {
         if (config.type === 'agent') {
           for (const item of config.outputs ?? []) if ((item.outputMode === 'update' || item.outputMode === 'declare') && item.updateVariable?.trim()) updateTargets.set(item.name, item.updateVariable)
         } else if ((config.outputMode === 'update' || config.outputMode === 'declare') && config.updateVariable?.trim()) updateTargets.set(config.outputName, config.updateVariable)
@@ -1273,6 +1325,6 @@ export async function runBrowser(
     }
     return logs.length === 0 ? result : { ...result, logs }
   }, { stopAfterNodeId: options.stopAfterNodeId, startAtNodeId: resumeEdge?.targetNodeId, initialOutputs, resumeContinuation: options.resumeApproval !== undefined, deferApprovals: options.executionId !== undefined })
-  stopUrlListener?.()
+  } finally { stopUrlListener?.() }
   return { ...state, logs: latestState?.logs ?? state.logs, inputs: { ...context.inputs }, variables: { ...context.variables }, page: { ...context.page } }
 }

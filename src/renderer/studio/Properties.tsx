@@ -1,5 +1,8 @@
+import { RichTextField } from './RichTextField.tsx'
+import { emptyTaskGraph } from '@graph/parallel-structure.ts'
+import { expandSubflows } from '@graph/expand-subflows.ts'
 import { completeOverwriteOutput } from '@graph/output-saving.ts'
-import { nodeOutputDefinitions as nodeDataOutputs, availableVariableNames } from '@graph/workflow-variables.ts'
+import { nodeOutputDefinitions as nodeDataOutputs, availableVariableNames, nodeVariableNames } from '@graph/workflow-variables.ts'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { approvalOutputName, validApprovalOutputName } from '@graph/approval-outputs.ts'
 import { NODE_CATALOG, newId } from '@graph/catalog.ts'
@@ -24,6 +27,8 @@ import { reconcileSubflowMappings, type MappingReconciliation } from './subflow-
 import { importNodeJson } from './json-transfer.ts'
 import { displayPickedSelector } from './selector-display.ts'
 
+const TaskEditContext = createContext<((ownerId:string,taskId:string)=>void)|undefined>(undefined)
+const SubflowGraphsContext = createContext<readonly WorkflowGraph[]>([])
 const SubflowVariableContext = createContext<readonly string[]>([])
 const CurrentNodeIdContext = createContext('')
 const MAX_COMPARISON_IMAGE_BYTES = 2 * 1024 * 1024
@@ -52,6 +57,9 @@ type PickerField = 'selector' | 'triggerSelector' | 'beforeHover' | 'waitForVisi
 interface Props {
   readonly graph: WorkflowGraph
   readonly node: WorkflowNode | undefined
+  readonly extraVariables?: readonly string[]
+  readonly disableNodeRun?: string
+  readonly onEditTask?: (ownerId:string, taskId:string)=>void
   readonly subflows?: readonly WorkflowGraph[]
   readonly subflowError?: string
   readonly llmError?: string
@@ -64,7 +72,7 @@ interface Props {
   readonly onPick: (id: string, field: PickerField, stepIndex?: number) => void
 }
 
-export function Properties({ graph, node, subflows = [], subflowError, llmError, onChange, onBatchSubflowVersion, batchSubflowBusy, onImport, onDelete, onRun, onPick }: Props): ReactNode {
+export function Properties({ graph, node, onEditTask, extraVariables = [], disableNodeRun, subflows = [], subflowError, llmError, onChange, onBatchSubflowVersion, batchSubflowBusy, onImport, onDelete, onRun, onPick }: Props): ReactNode {
   const [jsonDialog, setJsonDialog] = useState<'view' | 'import'>()
   const [jsonDraft, setJsonDraft] = useState('')
   const [jsonError, setJsonError] = useState<string>()
@@ -80,7 +88,7 @@ export function Properties({ graph, node, subflows = [], subflowError, llmError,
   const definition = NODE_CATALOG[node.type]
   const incoming = graph.edges.filter(edge => edge.targetNodeId === node.id)
   const outgoing = graph.edges.filter(edge => edge.sourceNodeId === node.id)
-  const subflowVariableNames = availableSubflowVariableNames(graph, subflows, node.id)
+  const subflowVariableNames = [...new Set([...availableSubflowVariableNames(graph, subflows, node.id),...extraVariables])]
   const nodeIssues = [...validateGraph(graph, subflows), ...validatePublishConnections(graph)].filter(issue => issue.nodeId === node.id)
   const hasNotificationTrigger = node.notifications?.onSuccess === true || node.notifications?.onFailure === true || node.notifications?.onApprovalPending === true || node.notifications?.onApprovalApproved === true || node.notifications?.onApprovalRejected === true || node.notifications?.onApprovalTimeout === true
   const notificationEnabled = node.notifications?.enabled ?? hasNotificationTrigger
@@ -96,10 +104,12 @@ export function Properties({ graph, node, subflows = [], subflowError, llmError,
   ]
 
   return (
+    <TaskEditContext.Provider value={onEditTask}>
     <CurrentNodeIdContext.Provider value={node.id}>
+    <SubflowGraphsContext.Provider value={subflows}>
     <SubflowVariableContext.Provider value={subflowVariableNames}>
     <aside className="properties">
-      <div className="properties-topbar"><div className="properties-title"><h2>节点配置</h2><span className="properties-kind">{definition.title}</span></div><button type="button" className="run-node-button" onClick={() => { onRun(node.id) }}>▶ 运行节点</button></div>
+      <div className="properties-topbar"><div className="properties-title"><h2>节点配置</h2><span className="properties-kind">{definition.title}</span></div><button type="button" className="run-node-button" disabled={!!disableNodeRun} title={disableNodeRun} onClick={() => { onRun(node.id) }}>▶ 运行节点</button></div>
       <div className="properties-json-actions"><button type="button" onClick={() => { setJsonDraft(JSON.stringify(node, null, 2)); setJsonError(undefined); setCopyLabel('复制 JSON'); setJsonDialog('view') }}>查看节点 JSON</button><button type="button" onClick={() => { setJsonDraft(JSON.stringify(node, null, 2)); setJsonError(undefined); setJsonDialog('import') }}>导入节点 JSON</button></div>
       <p className="properties-description">{definition.description}</p>
       {nodeIssues.length > 0 ? <div className="properties-validation"><strong>此节点有 {nodeIssues.length} 项待处理</strong><ul>{nodeIssues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.message}</li>)}</ul></div> : null}
@@ -126,8 +136,8 @@ export function Properties({ graph, node, subflows = [], subflowError, llmError,
           onChange(node.id, { notifications: { ...node.notifications, enabled, ...(enabled && !hasNotificationTrigger ? node.type === 'approval' ? { onApprovalPending: true } : { onSuccess: true } : {}) } })
         }} />启用 Webhook</label></div>
         {notificationEnabled ? <>
-          <p className="properties-hint">选择一个或多个流程 Webhook 目标；仅执行中心运行已发布版本时发送。</p>
-          {node.type === 'for-each' ? <p className="properties-hint">开启后，循环体每一轮执行失败都会立即发送通知；失败策略为“跳过”时，后续轮次若再次失败也会分别通知。通知内容可使用 {'{{event.message}}'} 获取轮次、失败节点和原因。</p> : null}
+          <p className="properties-hint">选择一个或多个流程 Webhook 目标；仅执行中心运行已发布版本时发送。</p><NotificationSummary node={node} onChange={onChange} />
+          {node.type === 'for-each' ? <p className="properties-hint">开启后，循环体每一轮执行失败都会生成通知，按所选发送方式投递；失败策略为“跳过”时，后续轮次若再次失败也会分别通知。通知内容可使用 {'{{event.message}}'} 获取轮次、失败节点和原因。</p> : null}
           {hasNotificationTrigger && webhookDestinations(graph.webhook).length === 0 ? <p className="properties-hint node-notification-warning">已启用节点通知，请在右上角「更多操作 → Webhook 通知设置」填写地址后发布。</p> : null}
           {notificationOptions.map(({ trigger, label }) => {
             const checked = node.notifications?.[trigger] === true
@@ -137,7 +147,7 @@ export function Properties({ graph, node, subflows = [], subflowError, llmError,
               <label className="node-notification-option"><input type="checkbox" checked={checked} onChange={event => { onChange(node.id, { notifications: { ...node.notifications, [trigger]: event.target.checked } }) }} />{label}</label>
               {checked ? <NotificationTargets graph={graph} node={node} trigger={trigger} onChange={onChange} /> : null}
               {checked && (graph.webhook?.provider ?? 'dingtalk') === 'dingtalk' ? <div className="node-notification-message">
-                <label>{label}通知内容<textarea spellCheck={false} value={template} placeholder="留空则使用系统默认文案" onChange={event => { onChange(node.id, { notifications: { ...node.notifications, messageTemplates: { ...node.notifications?.messageTemplates, [trigger]: event.target.value } } }) }} /></label>
+                <label>{label}通知内容<RichTextField label={`${label}通知内容`} value={template} placeholder="留空则使用系统默认文案" onChange={value => { onChange(node.id, { notifications: { ...node.notifications, messageTemplates: { ...node.notifications?.messageTemplates, [trigger]: value } } }) }} /></label>
                 <div className="node-notification-edit-tools"><p className="properties-hint">支持 {'{{inputs.orderId}}'}、{'{{event.message}}'} 等变量，发送时自动拼接流程前缀。</p><select aria-label={`插入${label}通知变量`} value="" onChange={event => { if (event.target.value) onChange(node.id, { notifications: { ...node.notifications, messageTemplates: { ...node.notifications?.messageTemplates, [trigger]: `${template}{{${event.target.value}}}` } } }) }}><option value="">＋ 插入变量</option><option value="event.node.name">节点名称</option><option value="event.message">事件说明</option>{availableVariables(graph, node.id, subflowVariableNames).map(name => <option key={name} value={name}>{name}</option>)}</select></div>
                 {templateError ? <p className="webhook-body-error">{templateError}</p> : null}
                 <NotificationTests graph={graph} node={node} trigger={trigger} template={template} />
@@ -189,8 +199,14 @@ export function Properties({ graph, node, subflows = [], subflowError, llmError,
       {jsonDialog ? <div className="json-dialog-backdrop" role="presentation" onClick={() => { setJsonDialog(undefined) }}><section className="json-dialog" role="dialog" aria-modal="true" aria-label={jsonDialog === 'view' ? '查看节点 JSON' : '导入节点 JSON'} onClick={event => { event.stopPropagation() }}><header><div><h2>{jsonDialog === 'view' ? '查看节点 JSON' : '导入节点 JSON'}</h2><p>{jsonDialog === 'view' ? '可复制当前节点的完整配置。' : '粘贴同类型节点 JSON；节点 ID、位置和现有连线将保持不变。'}</p></div><button type="button" aria-label="关闭" onClick={() => { setJsonDialog(undefined) }}>×</button></header><textarea value={jsonDraft} readOnly={jsonDialog === 'view'} spellCheck={false} onChange={event => { setJsonDraft(event.target.value); setJsonError(undefined) }} />{jsonError ? <p className="json-dialog-error" role="alert">{jsonError}</p> : null}<footer><button type="button" onClick={() => { setJsonDialog(undefined) }}>取消</button>{jsonDialog === 'view' ? <button type="button" className="workbench-primary" onClick={() => { void navigator.clipboard.writeText(jsonDraft).then(() => { setCopyLabel('已复制') }).catch(() => { setCopyLabel('复制失败') }) }}>{copyLabel}</button> : <button type="button" className="workbench-primary" onClick={() => { try { onImport(importNodeJson(jsonDraft, node)); setJsonDialog(undefined) } catch (error) { setJsonError(error instanceof Error ? error.message : '节点 JSON 导入失败') } }}>确认导入</button>}</footer></section></div> : null}
     </aside>
     </SubflowVariableContext.Provider>
+    </SubflowGraphsContext.Provider>
     </CurrentNodeIdContext.Provider>
+    </TaskEditContext.Provider>
   )
+}
+
+function NotificationSummary({ node, onChange }: { node: WorkflowNode; onChange: Props['onChange'] }): ReactNode {
+  return <div className="notification-summary-config"><label className="node-notification-option"><input type="checkbox" checked={node.notifications?.summary === true} onChange={event => onChange(node.id, { notifications: { ...node.notifications, summary: event.target.checked } })} />汇总发送</label><p className="properties-hint">{node.notifications?.summary ? '本节点消息暂存，整次流程结束后按 Webhook 目标汇总发送；等待审核或暂停时不发送。' : '当前实时发送；勾选后改为流程结束时汇总发送。'}</p>{node.type === 'approval' && node.notifications?.summary ? <p className="properties-hint">审核待处理通知也会延迟，请通过审批中心及时处理。</p> : null}</div>
 }
 
 function NotificationTargets({ graph, node, trigger, onChange }: {
@@ -242,10 +258,10 @@ function NotificationNodeSettings({ graph, node, subflowVariableNames, onChange 
     })
   }
   return <>
-    <p className="properties-hint">流程运行到这里时会触发通知，可同时发送到多个 Webhook；流程不等待发送结果。仅执行中心运行已发布版本时投递。</p>
+    <p className="properties-hint">流程运行到这里时会生成通知，可同时发送到多个 Webhook。仅执行中心运行已发布版本时投递。</p><NotificationSummary node={node} onChange={onChange} />
     {webhookDestinations(graph.webhook).length === 0 ? <p className="properties-hint node-notification-warning">请在右上角「更多操作 → Webhook 通知设置」填写地址后发布。</p> : null}
     <NotificationTargets graph={graph} node={node} trigger="onSuccess" onChange={onChange} />
-    <label>通知内容<textarea spellCheck={false} rows={5} value={content} placeholder="例如：订单 {{inputs.orderId}} 需要人工处理" onChange={event => { setContent(event.target.value) }} /></label>
+    <label>通知内容<RichTextField label="通知内容" rows={5} value={content} placeholder="例如：订单 {{inputs.orderId}} 需要人工处理" onChange={setContent} /></label>
     <p className="properties-hint">支持变量，例如 {'{{event.node.name}}'}、{'{{inputs.orderId}}'}、{'{{变量名}}'}。留空则使用系统默认文案；流程通知前缀会自动拼接。</p>
     <select aria-label="插入通知变量" value="" onChange={event => { if (event.target.value) setContent(`${content}{{${event.target.value}}}`) }}><option value="">＋ 插入变量</option><option value="event.node.name">节点名称</option><option value="event.message">事件说明</option>{availableVariables(graph, node.id, subflowVariableNames).map(name => <option key={name} value={name}>{name}</option>)}</select>
     {contentError ? <p className="webhook-body-error" role="alert">{contentError}</p> : null}
@@ -414,6 +430,8 @@ function ConfigFields({
         <OutputVariableMode graph={graph} mode={config.outputMode} target={config.updateVariable} onChange={(outputMode, updateVariable) => { onChange({ ...config, outputMode, updateVariable }) }} />
       </div>
     }
+    case 'parallel-tasks':
+      return <ParallelTasksEditor graph={graph} node={node} config={config} onChange={onChange} />
     case 'call-subflow':
       return <CallSubflowEditor graph={graph} node={node} config={config} onChange={onChange} onBatchSubflowVersion={onBatchSubflowVersion} batchSubflowBusy={batchSubflowBusy} />
     case 'approval':
@@ -429,10 +447,13 @@ function ConfigFields({
           <OutputVariableMode graph={graph} mode={config.outputMode} target={config.updateVariable} onChange={(outputMode, updateVariable) => { onChange({ ...config, outputMode, updateVariable }) }} />
           <label>变量类型<select value={config.valueType ?? 'auto'} onChange={event => { const valueType = event.target.value; onChange({ ...config, valueType: valueType === 'auto' ? undefined : valueType as NonNullable<typeof config.valueType> }) }}><option value="auto">自动（保持原值类型）</option><option value="string">文本 string</option><option value="number">数字 number</option><option value="boolean">布尔 boolean</option><option value="object">对象 object</option><option value="array">数组 array</option></select></label>
           <VariableReferencePicker graph={graph} />
-          <label>变量值<textarea rows={6} value={valueText} onChange={event => {
+          <label>变量值{config.valueType === 'string' || config.valueType === undefined && (config.value.kind !== 'literal' || typeof config.value.value === 'string') ? <RichTextField label="变量值" rows={6} value={valueText} onChange={text => {
+            const value = { kind: 'literal' as const, value: text }
+            onChange({ ...config, value, interpolate: true }, { ...node.inputBindings, value })
+          }} placeholder="支持多行文本和 {{变量名}}" /> : <textarea rows={6} value={valueText} onChange={event => {
             const value = { kind: 'literal' as const, value: event.target.value }
             onChange({ ...config, value, interpolate: true }, { ...node.inputBindings, value })
-          }} placeholder={'支持多行文本，例如：\n订单号：{{orderId}}\n处理结果：{{result}}'} /></label>
+          }} />}</label>
           <p className="properties-hint">支持多行内容和变量引用，例如 <code>{'{{变量名}}'}</code>、<code>{'{{inputs.输入名}}'}</code>、<code>{'{{order.id}}'}</code>；运行时会替换为实际值。对象和数组可填写 JSON，布尔值填写 true 或 false；类型不匹配会提示错误。</p>
           <label>字段路径<input value={config.path} onChange={event => { onChange({ ...config, path: event.target.value }) }} placeholder="可选，例如 data.id" /></label>
         </>
@@ -502,6 +523,15 @@ function ConfigFields({
       return <ListRowActionEditor graph={graph} node={node} config={config} onChange={(next, source) => { onChange(next, source === undefined ? undefined : { ...node.inputBindings, source }) }} onPick={onPick} />
     case 'api-listen':
       return <div className="api-listen-form"><p className="properties-hint">监听页面已经发出的接口响应。通常将此节点放在触发查询的页面操作之后。</p><label>接口 URL 匹配<input value={config.urlPattern} onChange={event => { onChange({ ...config, urlPattern: event.target.value }) }} placeholder="例如 /api/orders" /></label><div className="api-listen-grid"><label>匹配方式<select value={config.matchMode} onChange={event => { onChange({ ...config, matchMode: event.target.value as typeof config.matchMode }) }}><option value="contains">包含</option><option value="equals">完全匹配</option><option value="regex">正则</option></select></label><label>请求方法<select value={config.method} onChange={event => { onChange({ ...config, method: event.target.value }) }}><option value="ANY">全部方法</option><option value="GET">GET</option><option value="POST">POST</option><option value="PUT">PUT</option><option value="DELETE">DELETE</option></select></label></div><div className="api-fields-editor"><div className="ai-field-editor-title"><strong>请求参数匹配（可选）</strong><button type="button" onClick={() => { onChange({ ...config, requestParams: [...(config.requestParams ?? []), { name: '', value: '' }] }) }}>＋添加参数</button></div>{(config.requestParams ?? []).map((param, index) => <div className="api-field-row" key={`api-param-${index}`}><input value={param.name} placeholder="参数名，例如 page" onChange={event => { onChange({ ...config, requestParams: (config.requestParams ?? []).map((item, i) => i === index ? { ...item, name: event.target.value } : item) }) }} /><input value={param.value} placeholder="参数值，例如 1 或 {{page}}" onChange={event => { onChange({ ...config, requestParams: (config.requestParams ?? []).map((item, i) => i === index ? { ...item, value: event.target.value } : item) }) }} /><button type="button" onClick={() => { onChange({ ...config, requestParams: (config.requestParams ?? []).filter((_, i) => i !== index) }) }}>删除</button></div>)}</div><div className="api-listen-grid"><label>响应类型<select value={config.responseType} onChange={event => { onChange({ ...config, responseType: event.target.value === 'text' ? 'text' : 'json' }) }}><option value="json">JSON</option><option value="text">文本</option></select></label><label>超时（毫秒）<ClearableNumberInput min={100} value={config.timeoutMs} onChange={event => { onChange({ ...config, timeoutMs: Number(event.target.value) }) }} /></label></div><label>主变量路径（可选）<input value={config.jsonPath} onChange={event => { onChange({ ...config, jsonPath: event.target.value }) }} placeholder="例如 data.records" /></label><label>主产出变量名<input value={config.outputName} onChange={event => { onChange({ ...config, outputName: event.target.value }) }} placeholder="例如 tableData" /></label><OutputVariableMode graph={graph} mode={config.outputMode} target={config.updateVariable} onChange={(outputMode, updateVariable) => { onChange({ ...config, outputMode, updateVariable }) }} /><label>原始响应变量名<input value={config.rawOutputName ?? 'responseData'} onChange={event => { onChange({ ...config, rawOutputName: event.target.value }) }} placeholder="例如 responseData" /></label><div className="api-fields-editor"><div className="ai-field-editor-title"><strong>额外字段变量</strong><button type="button" onClick={() => { onChange({ ...config, fields: [...(config.fields ?? []), { name: '', path: '' }] }) }}>＋添加字段</button></div>{(config.fields ?? []).map((field, index) => <div className="api-field-row" key={`api-field-${index}`}><input value={field.name} placeholder="变量名，例如 total" onChange={event => { onChange({ ...config, fields: (config.fields ?? []).map((item, i) => i === index ? { ...item, name: event.target.value } : item) }) }} /><input value={field.path} placeholder="路径，例如 data.total" onChange={event => { onChange({ ...config, fields: (config.fields ?? []).map((item, i) => i === index ? { ...item, path: event.target.value } : item) }) }} /><button type="button" onClick={() => { onChange({ ...config, fields: (config.fields ?? []).filter((_, i) => i !== index) }) }}>删除</button></div>)}</div><p className="properties-hint">支持嵌套路径和数组下标，例如 <code>data.records</code>、<code>data.orders[0].id</code>。</p></div>
+    case 'file-download':
+      return <div className="file-download-form">
+        <p className="properties-hint">先监听页面下载事件，再点击按钮，文件下载完成后继续下一节点。一次捕获一个文件。</p>
+        <label>下载按钮<div className="picker-field"><input value={config.selector} onChange={event => onChange({ ...config, selector: event.target.value })} placeholder="拾取页面下载按钮，支持 {{变量名}}" /><button type="button" onClick={() => onPick('selector')}>拾取按钮</button></div></label>
+        <div className="api-listen-grid"><label>下载超时（毫秒）<ClearableNumberInput min={100} value={config.timeoutMs} onChange={event => onChange({ ...config, timeoutMs: Number(event.target.value) })} /></label><label>文件大小上限（MB）<ClearableNumberInput min={1} max={1024} value={config.maxSizeMb} onChange={event => onChange({ ...config, maxSizeMb: Number(event.target.value) })} /></label></div>
+        {config.outputMode !== 'update' ? <label>文件变量名<input value={config.outputName} onChange={event => onChange({ ...config, outputName: event.target.value })} /></label> : null}
+        <OutputVariableMode graph={graph} mode={config.outputMode} target={config.updateVariable} onChange={(outputMode, updateVariable) => onChange({ ...config, outputMode, updateVariable })} />
+        <p className="properties-hint">在接口请求中选择“文件表单”并引用完整文件变量。文件在本机暂存最多 7 天；审核续跑须使用同一设备，过期后需重新下载。</p>
+      </div>
     case 'api-request':
       return <ApiRequestEditor graph={graph} config={config} onChange={next => { onChange(next) }} />
   }
@@ -553,12 +583,27 @@ function ApiRequestEditor({ graph, config, onChange }: { graph: WorkflowGraph; c
     <div className="api-form-section"><div className="api-form-heading"><strong>基础请求</strong><span>Node HTTP 直接请求</span></div>
       <label>请求 URL<input value={config.url} onChange={event => { patch({ url: event.target.value }) }} placeholder="https://example.com/api/orders/{{orderId}}" /></label>
       <p className="properties-hint">路径参数可直接引用变量，例如 <code>https://example.com/api/orders/{'{{orderId}}'}</code>；运行时会先替换变量，再发送请求。</p>
-      <div className="api-listen-grid"><label>请求方法<select value={config.method} onChange={event => { patch({ method: event.target.value }) }}><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select></label><label>超时（毫秒）<ClearableNumberInput min={100} value={config.timeoutMs} onChange={event => { patch({ timeoutMs: Number(event.target.value) }) }} /></label></div>
+      <div className="api-listen-grid"><label>请求方法<select value={config.method} onChange={event => { patch({ method: event.target.value }) }}><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select></label><label>超时（毫秒）<ClearableNumberInput min={100} value={config.timeoutMs} onChange={event => { patch({ timeoutMs: Number(event.target.value) }) }} /></label></div>
       <p className="properties-hint">请求不会自动继承浏览器登录态；需要认证时，请在请求头中配置 Authorization、Cookie 等信息。</p>
     </div>
     <ApiPairSection title="查询参数" items={config.queryParams ?? []} add={() => { addPair('queryParams') }} edit={(index, value) => { editPairs('queryParams', index, value) }} remove={index => { removePair('queryParams', index) }} />
     <ApiPairSection title="请求头" items={config.headers ?? []} add={() => { addPair('headers') }} edit={(index, value) => { editPairs('headers', index, value) }} remove={index => { removePair('headers', index) }} />
-    <div className="api-form-section"><div className="api-form-heading"><strong>请求体</strong><span>支持变量注入</span></div><RequestBodyEditor graph={graph} nodeId={nodeId} subflowVariableNames={subflowVariableNames} value={config.body} method={config.method} onChange={body => { patch({ body }) }} /></div>
+    <div className="api-form-section"><div className="api-form-heading"><strong>请求体</strong><span>支持变量注入</span></div>
+      <label>请求体类型<select aria-label="请求体类型" value={config.bodyType ?? 'raw'} onChange={event => {
+        const multipart = event.target.value === 'multipart'
+        patch({ bodyType: multipart ? 'multipart' : 'raw', ...(multipart ? { method: ['GET', 'HEAD'].includes(config.method.toUpperCase()) ? 'POST' : config.method, formFields: config.formFields?.length ? config.formFields : [{ name: 'file', type: 'file', value: { kind: 'literal', value: '' } }] } : {}) })
+      }}><option value="raw">原始请求体 / JSON</option><option value="multipart">文件表单（multipart/form-data）</option></select></label>
+      {config.bodyType === 'multipart' ? <div className="multipart-form-fields">
+        <p className="properties-hint">文件字段请选择完整下载文件变量；普通参数选择“文本”。Content-Type 和边界自动生成，无需手动设置。</p>
+        {(config.formFields ?? []).map((field, index) => <section className="multipart-form-field" key={index} aria-label={`表单字段 ${index + 1}`}>
+          <div className="api-listen-grid"><label>字段名<input aria-label={`表单字段 ${index + 1} 名称`} value={field.name} placeholder="例如 file、attachment、orderId" onChange={event => patch({ formFields: config.formFields!.map((item, i) => i === index ? { ...item, name: event.target.value } : item) })} /></label>
+          <label>字段类型<select aria-label={`表单字段 ${index + 1} 类型`} value={field.type} onChange={event => patch({ formFields: config.formFields!.map((item, i) => i === index ? { ...item, type: event.target.value === 'file' ? 'file' : 'text' } : item) })}><option value="file">文件</option><option value="text">文本</option></select></label></div>
+          <BindingField graph={graph} nodeId={nodeId} label={field.type === 'file' ? `上传文件 ${index + 1}` : `参数值 ${index + 1}`} binding={field.value} editableExpression={field.type === 'text'} onChange={value => patch({ formFields: config.formFields!.map((item, i) => i === index ? { ...item, value } : item) })} />
+          <button type="button" aria-label={`删除表单字段 ${index + 1}`} onClick={() => patch({ formFields: config.formFields!.filter((_, i) => i !== index) })}>删除字段</button>
+        </section>)}
+        <button type="button" onClick={() => patch({ formFields: [...(config.formFields ?? []), { name: '', type: 'text', value: { kind: 'literal', value: '' } }] })}>＋ 添加表单字段</button>
+      </div> : <RequestBodyEditor graph={graph} nodeId={nodeId} subflowVariableNames={subflowVariableNames} value={config.body} method={config.method} onChange={body => { patch({ body }) }} />}
+    </div>
     <div className="api-form-section"><div className="api-form-heading"><strong>响应输出</strong><span>主变量 + 多个字段变量</span></div>
       <div className="api-listen-grid"><label>响应类型<select value={config.responseType} onChange={event => { patch({ responseType: event.target.value === 'text' ? 'text' : 'json' }) }}><option value="json">JSON</option><option value="text">文本</option></select></label><label>主变量 JSON 路径<input value={config.jsonPath} onChange={event => { patch({ jsonPath: event.target.value }) }} placeholder="留空保留整个响应，例如 data.records" /></label></div>
       {config.outputMode !== 'update' ? <label>主产出变量名（连线引用）<input value={config.outputName} onChange={event => { patch({ outputName: event.target.value }) }} placeholder="例如 workOrders" /></label> : null}
@@ -627,7 +672,7 @@ function PageActionEditor({ graph, nodeId, steps, onChange, onPick }: { graph: W
     {step.type === 'upload' ? <><label>隐藏文件控件（可选）<div className="picker-field"><input value={selectorText(step.selector)} onChange={event => { patch(index, { ...step, selector: event.target.value }) }} placeholder="例如 input[type=file]" /><button type="button" onClick={() => { onPick('selector', index) }}>拾取控件</button></div></label><label>页面上传按钮（可选）<div className="picker-field"><input value={selectorText(step.triggerSelector ?? '')} onChange={event => { patch(index, { ...step, triggerSelector: event.target.value }) }} placeholder="例如 .upload-button" /><button type="button" onClick={() => { onPick('triggerSelector', index) }}>拾取按钮</button></div></label><p className="properties-hint">页面有隐藏的 input[type=file] 时，直接填写控件选择器；如果只能通过自定义按钮打开文件选择器，则填写“页面上传按钮”。两者任选其一。</p><BindingField graph={graph} nodeId={nodeId} label="文件链接变量" binding={step.file} onChange={file => { patch(index, { ...step, file }) }} /><p className="properties-hint">运行时会下载链接对应的文件并交给页面上传，无需弹出系统文件选择窗口。</p></> : null}
     {step.type === 'hover' ? <label>Hover 选择器<div className="picker-field"><input value={selectorText(step.selector)} onChange={event => { patch(index, { ...step, selector: event.target.value }) }} placeholder="可写 {{变量名}}" /><button type="button" onClick={() => { onPick('selector', index) }}>拾取</button></div></label> : null}
     {step.type === 'wait' ? <><label>等待毫秒<ClearableNumberInput value={step.ms} onChange={event => { patch(index, { ...step, ms: Number(event.target.value) }) }} /></label><label>等待选择器（可选）<div className="picker-field"><input value={selectorText(step.selector ?? '')} onChange={event => { patch(index, { ...step, selector: event.target.value }) }} placeholder="可写 {{变量名}}" /><button type="button" onClick={() => { onPick('selector', index) }}>拾取</button></div></label></> : null}
-    {step.type === 'type' ? <><label>输入选择器<div className="picker-field"><input value={selectorText(step.selector)} onChange={event => { patch(index, { ...step, selector: event.target.value }) }} placeholder="可写 {{变量名}}" /><button type="button" onClick={() => { onPick('selector', index) }}>拾取</button></div></label><label>输入方式<select value={step.inputMode ?? 'replace'} onChange={event => { patch(index, { ...step, inputMode: event.target.value === 'append' ? 'append' : 'replace' }) }}><option value="replace">替换原内容</option><option value="append">拼接到原内容后面</option></select></label><p className="properties-hint">替换会清空输入框原内容；拼接会保留原内容，并把新内容追加到末尾。</p><label className="llm-switch"><input type="checkbox" checked={step.ai?.enabled === true} onChange={event => { patch(index, { ...step, ai: { enabled: event.target.checked, prompt: step.ai?.prompt ?? '', llmId: step.ai?.llmId } }) }} />使用 AI 生成输入内容</label>{step.ai?.enabled ? <div className="extract-ai-config"><label>使用的 AI<select value={step.ai.llmId ?? ''} onChange={event => { patch(index, { ...step, ai: { ...step.ai!, llmId: event.target.value || undefined } }) }}><option value="">默认 AI</option>{(graph.llms ?? []).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>生成提示词<textarea rows={3} value={step.ai.prompt} onChange={event => { patch(index, { ...step, ai: { ...step.ai!, prompt: event.target.value } }) }} placeholder="例如：根据当前订单信息，生成一段礼貌的售后回复。可引用 {{item.title}} 等变量。" /></label><p className="properties-hint">AI 只会根据提示词及其中明确引用的变量生成文本，不会自动发送其他流程变量。</p></div> : <label>输入内容<input value={step.value.kind === 'literal' ? String(step.value.value ?? '') : step.value.kind === 'variable' ? `{{${step.value.name}}}` : step.value.kind === 'workflow-input' ? `{{inputs.${step.value.name}}}` : ''} onChange={event => { patch(index, { ...step, value: { kind: 'literal', value: event.target.value } }) }} placeholder="可写 {{变量名}}" /></label>}</> : null}
+    {step.type === 'type' ? <><label>内容格式<select value={step.inputFormat ?? 'text'} onChange={event => patch(index, { ...step, inputFormat: event.target.value === 'html' ? 'html' : 'text' })}><option value="text">纯文本</option><option value="html">富文本 HTML</option></select></label>{step.inputFormat === 'html' ? <p className="properties-hint">网页富文本框保留格式；普通输入框写入 HTML 源码。</p> : null}<label>输入选择器<div className="picker-field"><input value={selectorText(step.selector)} onChange={event => { patch(index, { ...step, selector: event.target.value }) }} placeholder="可写 {{变量名}}" /><button type="button" onClick={() => { onPick('selector', index) }}>拾取</button></div></label><label>输入方式<select value={step.inputMode ?? 'replace'} onChange={event => { patch(index, { ...step, inputMode: event.target.value === 'append' ? 'append' : 'replace' }) }}><option value="replace">替换原内容</option><option value="append">拼接到原内容后面</option></select></label><p className="properties-hint">替换会清空输入框原内容；拼接会保留原内容，并把新内容追加到末尾。</p><label className="llm-switch"><input type="checkbox" checked={step.ai?.enabled === true} onChange={event => { patch(index, { ...step, ai: { enabled: event.target.checked, prompt: step.ai?.prompt ?? '', llmId: step.ai?.llmId } }) }} />使用 AI 生成输入内容</label>{step.ai?.enabled ? <div className="extract-ai-config"><label>使用的 AI<select value={step.ai.llmId ?? ''} onChange={event => { patch(index, { ...step, ai: { ...step.ai!, llmId: event.target.value || undefined } }) }}><option value="">默认 AI</option>{(graph.llms ?? []).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>生成提示词<textarea rows={3} value={step.ai.prompt} onChange={event => { patch(index, { ...step, ai: { ...step.ai!, prompt: event.target.value } }) }} placeholder="例如：根据当前订单信息，生成一段礼貌的售后回复。可引用 {{item.title}} 等变量。" /></label><p className="properties-hint">AI 只会根据提示词及其中明确引用的变量生成文本，不会自动发送其他流程变量。</p></div> : <label>输入内容<RichTextField label={`步骤 ${index + 1} 输入内容`} onRichApply={value => patch(index, { ...step, value: { kind: 'literal', value }, inputFormat: 'html' })} value={step.value.kind === 'literal' ? String(step.value.value ?? '') : step.value.kind === 'variable' ? `{{${step.value.name}}}` : step.value.kind === 'workflow-input' ? `{{inputs.${step.value.name}}}` : ''} onChange={value => { patch(index, { ...step, value: { kind: 'literal', value } }) }} placeholder="可写 {{变量名}}" /></label>}</> : null}
     {step.type === 'extract' ? <><label>抽取选择器<div className="picker-field"><input value={selectorText(step.selector)} onChange={event => { patch(index, { ...step, selector: event.target.value }) }} placeholder="可写 {{变量名}}" /><button type="button" onClick={() => { onPick('selector', index) }}>拾取</button></div></label>{step.outputMode !== 'update' ? <label>产出名称（连线引用）<input value={step.outputName} onChange={event => { patch(index, { ...step, outputName: event.target.value }) }} placeholder="例如 detailText" /></label> : null}<OutputVariableMode graph={graph} mode={step.outputMode} target={step.updateVariable} onChange={(outputMode, updateVariable) => { patch(index, { ...step, outputMode, updateVariable }) }} /><label className="llm-switch"><input type="checkbox" checked={step.ai?.enabled === true} onChange={event => { patch(index, { ...step, ai: { enabled: event.target.checked, fields: step.ai?.fields ?? [], prompt: step.ai?.prompt ?? '', llmId: step.ai?.llmId } }) }} />使用 AI 抽取</label>{step.ai?.enabled ? <div className="extract-ai-config"><label>使用的 AI<select value={step.ai.llmId ?? graph.llms?.[0]?.id ?? ''} onChange={event => { patch(index, { ...step, ai: { ...step.ai!, llmId: event.target.value } }) }}><option value="">默认 AI</option>{(graph.llms ?? []).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>输出字段（每行一个）<textarea rows={3} value={step.ai.fields.join('\n')} onChange={event => { patch(index, { ...step, ai: { ...step.ai!, fields: event.target.value.split('\n').map(item => item.trim()).filter(Boolean) } }) }} placeholder="订单号\n状态\n详情链接" /></label><label>AI 提示词<textarea rows={2} value={step.ai.prompt ?? ''} onChange={event => { patch(index, { ...step, ai: { ...step.ai!, prompt: event.target.value } }) }} placeholder="说明需要如何提取和清洗字段" /></label></div> : null}</> : null}
   </div>)}</div><div className="page-action-add"><select defaultValue="" onChange={event => { if (event.target.value) { add(event.target.value as PageActionStep['type']); event.target.value = '' } }}><option value="">添加页面步骤…</option><option value="open">打开页面</option><option value="hover">Hover</option><option value="click">点击</option><option value="type">输入</option><option value="upload">上传文件</option><option value="wait">等待</option><option value="extract">抽取</option></select></div></div>
 }
@@ -729,12 +774,43 @@ function ApprovalEditor({ graph, node, config, onChange }: { graph: WorkflowGrap
   </div>
 }
 
-function CallSubflowEditor({ graph, node, config, onChange, onBatchSubflowVersion, batchSubflowBusy }: { graph: WorkflowGraph; node: WorkflowNode; config: Extract<NodeConfig, { type: 'call-subflow' }>; onChange: (config: NodeConfig) => void; onBatchSubflowVersion: (workflowId: string, version: number) => Promise<void>; batchSubflowBusy: boolean }): ReactNode {
+function ParallelTasksEditor({graph,node,config,onChange}: {graph:WorkflowGraph; node:WorkflowNode; config:Extract<NodeConfig,{type:'parallel-tasks'}>; onChange:(config:NodeConfig)=>void}): ReactNode {
+  return <div className="parallel-task-editor">
+    <p className="properties-hint">各任务同时启动，全部成功后自动进入下一节点。点击任务进入画布，直接添加和连接节点；同一页面最多允许一个任务操作。</p>
+    <label>汇总结果变量名<input aria-label="并行任务结果变量名" value={config.outputName} onChange={event=>onChange({...config,outputName:event.target.value})} /></label>
+    {config.tasks.map((task,index)=><ParallelTaskCard key={task.id} graph={graph} node={node} task={task} index={index} onChange={next=>onChange({...config,tasks:config.tasks.map(item=>item.id===task.id?next:item)})} onRemove={()=>onChange({...config,tasks:config.tasks.filter(item=>item.id!==task.id)})} />)}
+    <button type="button" disabled={config.tasks.length>=8} onClick={()=>onChange({...config,tasks:[...config.tasks,(()=>{const id=newId('task'),name=`任务 ${config.tasks.length+1}`;return {id,name,graph:emptyTaskGraph(id,name),workflowId:'',inputMappings:[],outputMappings:[]}})()]})}>＋ 添加任务</button>
+    <p className="properties-hint">失败时保留已成功任务的结果。下方“最多尝试次数”用于重试失败任务；不会重复执行已成功的任务。</p>
+  </div>
+}
+
+function ParallelTaskCard({node,task,index,onChange,onRemove}: {graph:WorkflowGraph; node:WorkflowNode; task:import('@graph/types.ts').ParallelTask; index:number; onChange:(task:import('@graph/types.ts').ParallelTask)=>void; onRemove:()=>void}): ReactNode {
+  const edit=useContext(TaskEditContext)
+  const subflows=useContext(SubflowGraphsContext)
+  let expandedChild=task.graph??subflows.find(flow=>flow.workflowId===task.workflowId&&flow.version===task.workflowVersion)
+  try { if(expandedChild) expandedChild=expandSubflows(expandedChild,subflows) } catch { /* dependency validation reports missing revisions */ }
+  const sources=[...new Set([...(expandedChild?.context?.variables??[]).map(item=>item.name),...(expandedChild?.nodes??[]).filter(n=>!['start','end','for-each','call-subflow'].includes(n.type)).flatMap(nodeVariableNames)])]
+  return <section className="parallel-task-card" aria-label={`并行任务 ${index+1}`}>
+    <header><strong>任务 {index+1}</strong><button type="button" aria-label={`删除任务 ${index+1}`} onClick={onRemove}>删除</button></header>
+    <label>任务名称<input aria-label={`任务 ${index+1} 名称`} value={task.name} onChange={event=>onChange({...task,name:event.target.value})}/></label>
+    <div className="parallel-task-node-summary">{task.graph ? <><span>{task.graph.nodes.filter(n=>!['start','end'].includes(n.type)).length} 个节点</span><ol>{task.graph.nodes.filter(n=>!['start','end'].includes(n.type)).map(n=><li key={n.id}>{n.name}</li>)}</ol></> : <span>旧版任务 · 可转换为节点编辑</span>}<button type="button" disabled={!edit} onClick={()=>edit?.(node.id,task.id)}>编辑任务节点</button></div>
+    <p className="properties-hint">不配置输出映射时，自动使用任务内的产出变量名；不同任务同名时，请在下方指定输出名称。</p>
+    <div className="parallel-task-output-heading"><strong>交给后续节点的结果</strong><button type="button" onClick={()=>onChange({...task,outputMappings:[...task.outputMappings,{name:'',variable:''}]})}>＋ 添加输出</button></div>
+    {task.outputMappings.map((mapping,i)=><div className="parallel-task-output" key={i}>
+      <label>任务内变量<select aria-label={`任务 ${index+1} 输出 ${i+1} 来源`} value={mapping.variable} onChange={event=>onChange({...task,outputMappings:task.outputMappings.map((m,j)=>j===i?{...m,variable:event.target.value}:m)})}><option value="">选择任务内变量</option>{mapping.variable&&!sources.includes(mapping.variable)?<option value={mapping.variable}>{mapping.variable}</option>:null}{sources.map(name=><option key={name} value={name}>{name}</option>)}</select></label>
+      <label>输出变量名<input aria-label={`任务 ${index+1} 输出 ${i+1} 名称`} value={mapping.name} placeholder="例如 fitStatus" onChange={event=>onChange({...task,outputMappings:task.outputMappings.map((m,j)=>j===i?{...m,name:event.target.value}:m)})}/></label>
+      <button type="button" aria-label={`删除任务 ${index+1} 输出 ${i+1}`} onClick={()=>onChange({...task,outputMappings:task.outputMappings.filter((_,j)=>j!==i)})}>删除</button>
+    </div>)}
+  </section>
+}
+
+function CallSubflowEditor({ graph, node, config, onChange, onBatchSubflowVersion, batchSubflowBusy, isolated = false, onChildGraph }: { isolated?: boolean; onChildGraph?: (graph: WorkflowGraph | undefined) => void; graph: WorkflowGraph; node: WorkflowNode; config: Extract<NodeConfig, { type: 'call-subflow' }>; onChange: (config: NodeConfig) => void; onBatchSubflowVersion: (workflowId: string, version: number) => Promise<void>; batchSubflowBusy: boolean }): ReactNode {
   const [workflows, setWorkflows] = useState<WorkflowListItem[]>([])
   const [revisions, setRevisions] = useState<WorkflowRevisionItem[]>([])
   const [revisionsFor, setRevisionsFor] = useState('')
   const [unpublishedCount, setUnpublishedCount] = useState(0)
   const [childGraph, setChildGraph] = useState<WorkflowGraph>()
+  useEffect(() => { onChildGraph?.(childGraph) }, [childGraph, onChildGraph])
   const [workspaceNames, setWorkspaceNames] = useState<Record<string, string>>({ default: '默认空间' })
   const [loadingList, setLoadingList] = useState(false)
   const [loadingVersions, setLoadingVersions] = useState(false)
@@ -922,7 +998,7 @@ function CallSubflowEditor({ graph, node, config, onChange, onBatchSubflowVersio
       {pendingVersion?.workflowId === config.workflowId ? <div className="call-subflow-version-confirm"><strong>确认切换到 v{pendingVersion.version}？</strong>{pendingVersion.mappings.removed.length > 0 ? <p>将移除不兼容或已删除输入的映射：{pendingVersion.mappings.removed.join('、')}</p> : null}{pendingVersion.mappings.missingRequired.length > 0 ? <p>切换后需要重新配置必填输入：{pendingVersion.mappings.missingRequired.join('、')}</p> : null}<div><button type="button" onClick={() => { commitVersion(pendingVersion) }}>确认切换</button><button type="button" onClick={() => { setPendingVersion(undefined) }}>取消</button></div></div> : null}
       {versionNotice ? <p className="call-subflow-version-notice">{versionNotice}</p> : null}
     </div> : null}
-    {config.workflowId && sameFlowNodes.length > 1 ? <section className="call-subflow-batch-panel">
+    {!isolated && config.workflowId && sameFlowNodes.length > 1 ? <section className="call-subflow-batch-panel">
       <div className="call-subflow-batch-heading"><strong>画布内批量版本</strong><span>同一子流程共 {sameFlowNodes.length} 个调用节点</span></div>
       <p>当前版本：{versionCounts.join('、')}</p>
       <div className="call-subflow-batch-actions"><label>统一到<select aria-label="批量选择子流程版本" value={batchTarget ?? ''} disabled={batchSubflowBusy || loadingVersions} onChange={event => { setBatchTargetVersion(event.target.value ? Number(event.target.value) : undefined) }}>
@@ -953,7 +1029,7 @@ function CallSubflowEditor({ graph, node, config, onChange, onBatchSubflowVersio
           </div>
         })}</div>
       </section> : <p className="properties-hint">该子流程没有运行时输入，可直接复用其节点流程。</p>}
-      <div className="call-subflow-shared"><strong>变量共享</strong><p>子流程与父流程共用全局变量。子流程产生或更新的变量，父流程后续节点可直接引用；父流程已有值优先于子流程固定变量的默认值。</p></div>
+      <div className="call-subflow-shared"><strong>{isolated ? '任务变量独立' : '变量共享'}</strong><p>{isolated ? '任务使用启动时的变量副本；内部修改不会影响其他任务，仅下方指定的输出会在全部成功后交给后续节点。' : '子流程与父流程共用全局变量。子流程产生或更新的变量，父流程后续节点可直接引用；父流程已有值优先于子流程固定变量的默认值。'}</p></div>
       {variableConflicts.length > 0 ? <p className="call-subflow-warning">同名变量默认值不同：{variableConflicts.map(item => item.name).join('、')}。运行时保留父流程变量，不会被子流程默认值覆盖。</p> : null}
       {missingSecrets.length > 0 ? <p className="call-subflow-warning">子流程包含敏感变量：{missingSecrets.map(item => item.name).join('、')}。请在父流程全局变量中添加同名敏感变量，执行前由当前执行人填写。</p> : null}
     </> : null}
@@ -1076,6 +1152,7 @@ function BindingField({
       <label>
         {label}来源
         <select
+          aria-label={`${label}来源`}
           value={selected}
           onChange={event => {
             selectionRef.current = null
@@ -1107,7 +1184,7 @@ function BindingField({
         <label>
           {editableExpression ? `${label}内容（可编辑）` : label}
           {editableExpression
-            ? <textarea ref={expressionRef} rows={3} value={shownExpression} onSelect={event => { selectionRef.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd } }} onChange={event => { selectionRef.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }; onChange({ kind: 'literal', value: storeSubflowReferences(event.target.value, outputAliases, expression) }) }} placeholder="可填写文字或多个 {{变量名}}" />
+            ? <RichTextField textareaRef={expressionRef} label={`${label}内容`} rows={3} value={shownExpression} onSelect={event => { selectionRef.current = { start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd } }} onChange={value => { onChange({ kind: 'literal', value: storeSubflowReferences(value, outputAliases, expression) }) }} placeholder="可填写文字或多个 {{变量名}}" />
             : <input value={literalValue} onChange={event => { onChange({ kind: 'literal', value: event.target.value }) }} />}
         </label>
       ) : null}

@@ -1,3 +1,7 @@
+import { selectOnlyNode, updateNodeSelection, type NodeSelection } from './node-selection.ts'
+import { TaskGraphEditor } from './TaskGraphEditor.tsx'
+import { moveNodesIntoTask } from '@graph/parallel-structure.ts'
+import { workflowCalls } from '@graph/parallel-tasks.ts'
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import {
   Background,
@@ -179,7 +183,13 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   const [view, setView] = useState<'home' | 'editor'>('home')
   const [workflowListView, setWorkflowListView] = useState<WorkflowListViewState>({ page: 1, query: '', scope: 'active' })
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState(() => localStorage.getItem('rpa.workspaceId') || 'default')
-  const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
+  const [taskEditor,setTaskEditor]=useState<{ownerId:string;taskId:string}>()
+  const [selection, setSelection] = useState<NodeSelection>(() => selectOnlyNode())
+  const selectedNodeIds = selection.ids
+  const selectedId = selection.focusedId
+  const setSelectedId = useCallback((id?: string) => setSelection(selectOnlyNode(id)), [])
+  useEffect(()=>{setTaskEditor(undefined)},[graph.workflowId])
+  const editTask=useCallback((ownerId:string,taskId:string)=>setTaskEditor({ownerId,taskId}),[])
   const [serviceWorkflowId, setServiceWorkflowId] = useState<string>()
   const [workflowMeta, setWorkflowMeta] = useState<Pick<WorkflowListItem, 'publishedVersion' | 'status'>>()
   const [notice, setNoticeState] = useState<string>()
@@ -229,7 +239,14 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   const [recordingEventCount, setRecordingEventCount] = useState(0)
   const [edgeMenu, setEdgeMenu] = useState<{ edgeId: string; x: number; y: number }>()
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string>()
-  const [nodeMenu, setNodeMenu] = useState<{ nodeId: string; x: number; y: number }>()
+  const [nodeMenu, setNodeMenu] = useState<{ nodeId: string; nodeIds: readonly string[]; x: number; y: number }>()
+  const [moveTaskMenuOpen,setMoveTaskMenuOpen]=useState(false)
+  const moveTaskDestinations=useMemo(()=>{
+    if(!nodeMenu)return []
+    const selection=graph.nodes.filter(node=>nodeMenu.nodeIds.includes(node.id))
+    if(selection.length!==nodeMenu.nodeIds.length||!selection.length||selection.some(node=>['start','end','parallel-tasks'].includes(node.type)))return []
+    return graph.nodes.flatMap(owner=>owner.config.type==='parallel-tasks'?owner.config.tasks.filter(task=>task.graph?!task.graph.nodes.some(node=>!['start','end'].includes(node.type)):!task.workflowId).map(task=>({ownerId:owner.id,taskId:task.id,label:`${owner.name} / ${task.name}`})):[])
+  },[graph,nodeMenu])
   const [saveState, setSaveState] = useState<'saved' | 'pending' | 'saving' | 'error'>('saved')
   const savedGraphSnapshot = useRef<string | null>(null)
   const graphRef = useRef(graph)
@@ -250,7 +267,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   const runToken = useRef(0)
   const activeEditorRunId = useRef<string>()
   const editorDryRunAbort = useRef<AbortController>()
-  const subflowSignature = graph.nodes
+  const subflowSignature = workflowCalls(graph)
     .filter(node => node.config.type === 'call-subflow' && node.config.workflowId.trim() !== '' && node.config.workflowVersion !== undefined)
     .map(node => node.config.type === 'call-subflow' ? `${node.config.workflowId}@${node.config.workflowVersion}` : '')
     .sort().join('|')
@@ -277,7 +294,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     setEditorSubflows([])
     setSubflowVariableError(undefined)
     if (view !== 'editor' || subflowSignature === '') return () => { active = false }
-    const configuredNodes = graph.nodes.filter(node => node.config.type === 'call-subflow' && node.config.workflowId.trim() !== '' && node.config.workflowVersion !== undefined)
+    const configuredNodes = workflowCalls(graph).filter(node => node.config.type === 'call-subflow' && node.config.workflowId.trim() !== '' && node.config.workflowVersion !== undefined)
     void loadSubflowBundle(RPA_SERVICE_URL, { ...graph, nodes: configuredNodes }).then(subflows => {
       if (active) setEditorSubflows(subflows)
     }).catch(error => {
@@ -310,7 +327,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     }
     if (!window.confirm(`确定要删除节点「${target.name}」吗？\n节点与它相关的连线也会被删除。`)) return
     setGraph(current => removeNodes(current, [id]))
-    setSelectedId(current => (current === id ? undefined : current))
+    setSelection(current => updateNodeSelection(current, [{ type: 'remove', id }]))
     setNotice(`已删除「${target.name}」`)
   }, [graph.nodes])
 
@@ -324,7 +341,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     : [...run.logs].reverse().find(line => line.nodeId === run.currentNodeId)?.nodeName
       ?? graph.nodes.find(node => node.id === run.currentNodeId)?.name
   const issues = useMemo(() => [...validateGraph(graph, editorSubflows), ...validatePublishConnections(graph)], [graph, editorSubflows])
-  const nodes = useMemo(() => toFlowNodes(graph, statuses, selectedId, deleteNode, nodeSizes.current, issues), [graph, statuses, selectedId, deleteNode, issues, nodeMeasurementRevision])
+  const nodes = useMemo(() => toFlowNodes(graph, statuses, selectedId, deleteNode, nodeSizes.current, issues, editTask, run?.outputs).map(node=>({...node,selected:selectedNodeIds.includes(node.id)})), [graph, statuses, selectedId, selectedNodeIds, deleteNode, issues, nodeMeasurementRevision, editTask])
   const insertNodeOnEdge = useCallback((edgeId: string, type: NodeType) => {
     const edge = graph.edges.find(item => item.id === edgeId)
     const source = edge === undefined ? undefined : graph.nodes.find(item => item.id === edge.sourceNodeId)
@@ -383,6 +400,9 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   }
 
   const onNodesChange = (changes: NodeChange[]): void => {
+    if (changes.some(change => change.type === 'select')) {
+      setSelection(current => updateNodeSelection(current, changes.filter(change => change.type === 'select')))
+    }
     const measurementsChanged = recordNodeMeasurements(changes, nodeSizes.current)
     // Keep the controlled nodes' measured dimensions in sync with React Flow.
     // Otherwise an unrelated async render can clear its cached handle bounds,
@@ -401,10 +421,6 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
       }))
     }
     for (const change of changes) {
-      if (change.type === 'select') {
-        if (change.selected) setSelectedId(change.id)
-        else if (selectedId === change.id) setSelectedId(undefined)
-      }
       if (change.type === 'remove') deleteNode(change.id)
     }
   }
@@ -1102,7 +1118,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
         else if (field === 'listConfirmSelector') setGraph(current => patchNode(current, nodeId, { config: { ...config, confirmSelector: value } }))
       }
       else if (config.type === 'click') setGraph(current => patchNode(current, nodeId, { config: { ...config, [field]: value } }))
-      else if (field === 'selector' && (config.type === 'type' || config.type === 'extract' || config.type === 'wait')) setGraph(current => patchNode(current, nodeId, { config: { ...config, selector: value } }))
+      else if (field === 'selector' && (config.type === 'file-download' || config.type === 'type' || config.type === 'extract' || config.type === 'wait')) setGraph(current => patchNode(current, nodeId, { config: { ...config, selector: value } }))
       else if (config.type === 'page-action' && stepIndex !== undefined) {
         setGraph(current => patchNode(current, nodeId, { config: { ...config, steps: config.steps.flatMap((step, index) => {
           if (index !== stepIndex || !('selector' in step)) return [step]
@@ -1263,11 +1279,16 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
             onNodeContextMenu={(event, node) => {
               event.preventDefault()
               setEdgeMenu(undefined)
-              setNodeMenu({ nodeId: node.id, x: Math.min(event.clientX, window.innerWidth - 150), y: Math.min(event.clientY, window.innerHeight - 52) })
+              const selection=selectedNodeIds.includes(node.id)?selectedNodeIds:[node.id]
+              setSelection({ ids: [...selection], focusedId: node.id })
+              setMoveTaskMenuOpen(false)
+              setNodeMenu({ nodeId: node.id, nodeIds:[...selection], x: Math.max(8,Math.min(event.clientX, window.innerWidth - 270)), y: Math.max(8,Math.min(event.clientY, window.innerHeight - 270)) })
             }}
             onMoveEnd={keepCanvasVisible}
             edgesReconnectable
             onPaneClick={() => { setSelectedId(undefined); setEdgeMenu(undefined); setNodeMenu(undefined) }}
+            multiSelectionKeyCode={['Meta','Control']}
+            selectionKeyCode="Shift"
             panOnDrag
             panActivationKeyCode="Space"
             autoPanOnNodeDrag={false}
@@ -1284,9 +1305,16 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
           </ReactFlow>
         </div>
         {edgeMenu ? <div className="edge-context-menu" role="menu" style={{ left: edgeMenu.x, top: edgeMenu.y }} onPointerDown={event => { event.stopPropagation() }}><button type="button" role="menuitem" onClick={() => { setGraph(current => removeEdges(current, [edgeMenu.edgeId])); setEdgeMenu(undefined); setNotice('已删除连线') }}>删除连线</button></div> : null}
-        {nodeMenu ? <div className="node-context-menu" role="menu" style={{ left: nodeMenu.x, top: nodeMenu.y }} onPointerDown={event => { event.stopPropagation() }}><button type="button" role="menuitem" disabled={graph.nodes.find(node => node.id === nodeMenu.nodeId)?.type === 'start'} title={graph.nodes.find(node => node.id === nodeMenu.nodeId)?.type === 'start' ? '流程只能有一个开始节点' : undefined} onClick={() => { copyNode(nodeMenu.nodeId) }}>复制节点</button></div> : null}
-        <Properties graph={propertiesGraph} node={selected} subflows={editorSubflows} subflowError={subflowVariableError} llmError={serviceLlmError} onChange={changeNode} onBatchSubflowVersion={(workflowId, version) => updateCanvasSubflowVersion(workflowId, version)} batchSubflowBusy={bulkUpdatingSubflow} onImport={node => { changeNode(node.id, { name: node.name, config: node.config, execution: node.execution, inputBindings: node.inputBindings, notifications: node.notifications }); setNotice(`已导入节点「${node.name}」的 JSON 配置`) }} onDelete={deleteNode} onRun={id => { void runNode(id) }} onPick={(id, field, stepIndex) => { void pickElement(id, field, stepIndex) }} />
+        {nodeMenu ? <div className="node-context-menu" role="menu" aria-label="节点操作" style={{ left: nodeMenu.x, top: nodeMenu.y }} onPointerDown={event => { event.stopPropagation() }}>
+          <button type="button" role="menuitem" disabled={graph.nodes.find(node => node.id === nodeMenu.nodeId)?.type === 'start'} title={graph.nodes.find(node => node.id === nodeMenu.nodeId)?.type === 'start' ? '流程只能有一个开始节点' : undefined} onClick={() => { copyNode(nodeMenu.nodeId) }}>复制节点</button>
+          {moveTaskDestinations.length>0?<>
+            <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={moveTaskMenuOpen} onClick={()=>setMoveTaskMenuOpen(open=>!open)}>移入并行任务{nodeMenu.nodeIds.length>1?`（${nodeMenu.nodeIds.length} 个节点）`:''}<span aria-hidden="true">{moveTaskMenuOpen?' ▾':' ▸'}</span></button>
+            {moveTaskMenuOpen?<div className="node-move-task-menu" role="menu" aria-label="选择目标任务">{moveTaskDestinations.map(target=><button type="button" role="menuitem" key={`${target.ownerId}/${target.taskId}`} title={target.label} onClick={()=>{try{setGraph(moveNodesIntoTask(graph,target.ownerId,target.taskId,nodeMenu.nodeIds));setSelectedId(target.ownerId);setNodeMenu(undefined);setMoveTaskMenuOpen(false);setNotice('已将所选节点移入任务')}catch(error){setNodeMenu(undefined);setMoveTaskMenuOpen(false);setNotice(error instanceof Error?error.message:String(error))}}}>{target.label}</button>)}</div>:null}
+          </>:null}
+        </div> : null}
+        <Properties onEditTask={editTask} graph={propertiesGraph} node={selected} subflows={editorSubflows} subflowError={subflowVariableError} llmError={serviceLlmError} onChange={changeNode} onBatchSubflowVersion={(workflowId, version) => updateCanvasSubflowVersion(workflowId, version)} batchSubflowBusy={bulkUpdatingSubflow} onImport={node => { changeNode(node.id, { name: node.name, config: node.config, execution: node.execution, inputBindings: node.inputBindings, notifications: node.notifications }); setNotice(`已导入节点「${node.name}」的 JSON 配置`) }} onDelete={deleteNode} onRun={id => { void runNode(id) }} onPick={(id, field, stepIndex) => { void pickElement(id, field, stepIndex) }} />
       </div>
+      {(()=>{const owner=graph.nodes.find(n=>n.id===taskEditor?.ownerId),task=owner?.config.type==='parallel-tasks'?owner.config.tasks.find(t=>t.id===taskEditor?.taskId):undefined;return owner&&task?<TaskGraphEditor rootGraph={propertiesGraph} owner={owner} task={task} subflows={editorSubflows} onChange={body=>setGraph(current=>({...current,nodes:current.nodes.map(n=>n.id===owner.id&&n.config.type==='parallel-tasks'?{...n,config:{...n.config,tasks:n.config.tasks.map(t=>t.id===task.id?{...t,graph:body}:t)}}:n)}))} onClose={()=>setTaskEditor(undefined)}/>:null})()}
       <RunPanel issues={issues} run={run} expandRequest={runPanelExpandRequest} />
       {runningBubble}
       {editorApproval ? <div className="execution-dialog-backdrop" role="presentation">

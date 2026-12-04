@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHttpOnlyDriver } from './playwright-driver.ts'
 
+// Structured-output tests use symbolic image bytes; native image decoding is covered separately.
+vi.mock('electron', () => ({ nativeImage: { createFromBuffer: () => {
+  const bitmap = (width: number, height: number): any => ({
+    isEmpty: () => false, getSize: () => ({ width, height }),
+    resize: (size: { width: number; height: number }) => bitmap(size.width, size.height),
+    toPNG: () => Buffer.from(`resized-${width}-${height}`), toJPEG: () => Buffer.from(`resized-${width}-${height}`),
+  })
+  return bitmap(8, 8)
+} } }))
+
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('Agent structured input and output', () => {
@@ -302,6 +312,38 @@ describe('image recognition structured output', () => {
 
     expect(await createHttpOnlyDriver().recognizeImage?.(images, '', cases, llm)).toEqual(decision)
     expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('shrinks once on a patch-limit error and retries JSON with changed image bytes', async () => {
+    const requests: any[] = []
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      const request = JSON.parse(String(init.body)); requests.push(request)
+      if (requests.length === 1) return new Response(JSON.stringify({ error: { message: 'The image you provided requires 80556 patches after processing, exceeding the limit of 30000. Please resize the image and try again.' } }), { status: 400, headers: { 'content-type': 'application/json' } })
+      return new Response(JSON.stringify({
+        id: 'resized-image', object: 'chat.completion', created: 1, model: 'test-model',
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: JSON.stringify(decision) } }],
+      }), { headers: { 'content-type': 'application/json' } })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const result = await createHttpOnlyDriver().recognizeImage!(images, '', cases, llm)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(requests.every(request => request.response_format?.type === 'json_object' && !request.tool_choice)).toBe(true)
+    const sentImages = requests.map(request => request.messages[1].content.find((part: any) => part.type === 'image_url').image_url.url)
+    expect(sentImages[0]).toBe(image)
+    expect(sentImages[1]).not.toBe(image)
+    expect(result.caseEvaluations).toEqual(decision.caseEvaluations)
+    expect(result.preparationLogs?.join('；')).toContain('进一步缩图')
+  })
+
+  it('stops after a second image-limit rejection and hides sensitive image data', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ error: { message: `image too large: ${image} session-token; requires 80556 patches exceeding limit of 30000` } }), { status: 400, headers: { 'content-type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    let error: unknown
+    try { await createHttpOnlyDriver().recognizeImage!(images, '', cases, llm) } catch (caught) { error = caught }
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect((error as Error).message).toContain('已自动缩小并重试')
+    expect((error as Error).message).not.toContain(image)
+    expect((error as Error).message).not.toContain('session-token')
   })
 
   it('reports both failures without exposing the image or the session token', async () => {

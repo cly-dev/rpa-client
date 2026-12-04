@@ -1,6 +1,6 @@
 import type { InternalNode, Node, NodeChange } from '@xyflow/react'
 import type { LayoutNodeSize } from '@graph/layout.ts'
-import type { NodeRunStatus, ValidationIssue, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
+import type { NodeRunStatus, NodeOutputs, ValidationIssue, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import type { FlowNodeData } from './FlowNode.tsx'
 
 export type NodeSize = { readonly width?: number; readonly height?: number }
@@ -43,6 +43,8 @@ export function toFlowNodes(
   onDelete: (id: string) => void,
   measured: ReadonlyMap<string, NodeSize>,
   issues: readonly ValidationIssue[] = [],
+  onEditTask?: (ownerId:string,taskId:string)=>void,
+  outputs: Readonly<Record<string,NodeOutputs>> = {},
 ): Node[] {
   const connectedPorts = new Map<string, string[]>()
   const issuesByNode = new Map<string, string[]>()
@@ -64,7 +66,7 @@ export function toFlowNodes(
     measured: measured.get(node.id),
     selected: node.id === selectedId,
     deletable: node.type !== 'start',
-    data: { type: node.type, name: node.name, config: node.config, bindings: nodeBindings(node), connectedPorts: connectedPorts.get(node.id) ?? [], issues: issuesByNode.get(node.id) ?? [], status: statuses[node.id] ?? 'pending', onDelete } satisfies FlowNodeData,
+    data: { type: node.type, name: node.name, config: node.config, bindings: nodeBindings(node), connectedPorts: connectedPorts.get(node.id) ?? [], issues: issuesByNode.get(node.id) ?? [], status: statuses[node.id] ?? 'pending', onDelete, onEditTask, taskStatuses:parallelStatuses(node,outputs) } satisfies FlowNodeData,
   }))
 }
 
@@ -80,4 +82,10 @@ function nodeBindings(node: WorkflowNode): string[] {
   if (node.config.type === 'transform' && node.config.input.kind === 'node-output') bindings.push(`输入 ← ${node.config.input.nodeId}.${node.config.input.port}`)
   if (node.config.type === 'code' && node.config.input.kind === 'node-output') bindings.push(`输入 ← ${node.config.input.nodeId}.${node.config.input.port}`)
   return bindings
+}
+
+function parallelStatuses(node:WorkflowNode,outputs:Readonly<Record<string,NodeOutputs>>):Record<string,string>{
+ if(node.config.type!=='parallel-tasks')return {}
+ const value=outputs[node.id]?.[node.config.outputName] as {tasks?:Record<string,{status?:string}>}|undefined
+ return Object.fromEntries(Object.entries(value?.tasks??{}).map(([id,task])=>[id,task.status??'pending']))
 }

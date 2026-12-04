@@ -1,3 +1,4 @@
+import { taskOutputMappings } from './parallel-tasks.ts'
 import { NODE_CATALOG } from './catalog.ts'
 import { approvalDataOutputs, approvalVariablePaths } from './approval-outputs.ts'
 import { upstreamNodes } from './upstream-nodes.ts'
@@ -25,8 +26,14 @@ export function nodeOutputDefinitions(node: WorkflowNode): NodeOutputDefinition[
     const target = 'outputMode' in c && (c.outputMode === 'declare' || c.outputMode === 'update') && c.updateVariable?.trim() ? c.updateVariable : name
     output(name, label, type, target, 'outputMode' in c && c.outputMode === 'declare')
   }
+  if (c.type === 'parallel-tasks') {
+    output(c.outputName, '并行任务结果', 'object')
+    for (const task of c.tasks) for (const item of taskOutputMappings(task)) output(item.name, `${task.name} · ${item.variable}`)
+    return result
+  }
   if (c.type === 'approval') return approvalDataOutputs(c).map((item, index) => ({ ...item, variableName: index === 0 ? item.name : undefined, declared: index === 0, aliases: index === 0 && item.name !== 'reviewResult' ? ['reviewResult'] : [] }))
-  if (c.type === 'extract') primary(c.outputName || 'text', '抽取结果', c.mode === 'list' ? 'array' : 'string')
+  if (c.type === 'file-download') primary(c.outputName || 'downloadedFile', '下载文件', 'object')
+  else if (c.type === 'extract') primary(c.outputName || 'text', '抽取结果', c.mode === 'list' ? 'array' : 'string')
   else if (c.type === 'transform') primary(c.outputName || 'result', '处理结果', 'any')
   else if (c.type === 'image-recognition') primary(c.outputName || 'imageResult', '图片识别结果', 'object')
   else if (c.type === 'list-row-action') output(c.outputName || 'listOperationResult', '列表操作结果', 'object')
@@ -83,6 +90,7 @@ export function availableVariableNames(graph: WorkflowGraph, nodeId: string, ext
     ...(options.includeInputs === false ? [] : (graph.context?.inputs ?? []).flatMap(item => [`inputs.${item.name}`, ...nestedNames(`inputs.${item.name}`, item.defaultValue)])),
     ...(graph.context?.variables ?? []).flatMap(item => [item.name, ...nestedNames(item.name, item.defaultValue)]),
     ...before.flatMap(nodeVariableNames),
+    ...before.filter(node => node.config.type === 'file-download').flatMap(node => { const name = nodeOutputDefinitions(node)[0]?.variableName; return name ? ['fileName', 'mimeType', 'size', 'expiresAt'].map(field => `${name}.${field}`) : [] }),
     'failureCount', 'successCount',
     ...before.filter(node => node.type === 'for-each').flatMap(node => [`failureCount_${node.id}`, `successCount_${node.id}`]),
     ...extras,

@@ -1,7 +1,9 @@
+import { upstreamNodes } from './upstream-nodes.ts'
+import { parallelConfigErrors } from './parallel-tasks.ts'
 import { nodeOutputDefinitions } from './workflow-variables.ts'
 import { NODE_CATALOG } from './catalog.ts'
 import { approvalOutputName, validApprovalOutputName } from './approval-outputs.ts'
-import type { NodeNotificationTrigger, ValidationIssue, ValueBinding, WorkflowGraph } from './types.ts'
+import type { NodeNotificationTrigger, ValidationIssue, ValueBinding, WorkflowGraph, WorkflowNode } from './types.ts'
 import { switchCaseType, switchCaseValue } from './switch-cases.ts'
 import { subflowInputTypeWarning } from './subflow-input-types.ts'
 import { jsonRequestBodyTemplateError } from './json-request-template.ts'
@@ -40,6 +42,7 @@ const MESSAGES: Record<ValidationIssue['code'], string> = {
   'api-request-url-invalid': '接口请求需要有效的 HTTP(S) 请求 URL',
   'api-request-timeout-invalid': '接口请求超时必须大于 0 毫秒',
   'api-request-parameter-empty': '接口请求的查询参数或请求头缺少名称',
+  'file-download-config-invalid': '请配置下载按钮、有效超时、文件大小上限（1～1024MB）和产出变量名',
   'api-request-body-invalid': '接口请求体不是有效的 JSON 模板',
   'subflow-required-input': '子流程必填输入需要配置传入值',
   'subflow-input-type-mismatch': '子流程输入映射的传入值类型不兼容',
@@ -75,9 +78,11 @@ function bindingsOf(graph: WorkflowGraph, nodeId: string): ValueBinding[] {
   const fromInputs = Object.values(node.inputBindings ?? {})
   if (node.config.type === 'type') return [...fromInputs, node.config.text]
   if (node.config.type === 'agent') return []
+  if (node.config.type === 'api-request' && node.config.bodyType === 'multipart') return [...fromInputs, ...(node.config.formFields ?? []).map(field => field.value)]
   if (node.config.type === 'condition') return [...fromInputs, node.config.left]
   if (node.config.type === 'image-recognition') return [...fromInputs, node.config.image]
   if (node.config.type === 'list-row-action') return [...fromInputs, node.config.source]
+  if (node.config.type === 'parallel-tasks') return [...fromInputs, ...node.config.tasks.flatMap(task => task.inputMappings.map(item => item.source))]
   if (node.config.type === 'call-subflow') return [...fromInputs, ...(node.config.inputMappings ?? []).map(mapping => mapping.source)]
   if (node.config.type === 'approval') return [...fromInputs, ...node.config.fields.map(field => field.value), ...(node.config.content ? [node.config.content] : [])]
   return fromInputs
@@ -99,8 +104,16 @@ function dataOutputNames(node: WorkflowGraph['nodes'][number]): string[] {
  * @param graph - candidate workflow graph.
  * @returns issues in stable order; empty when the graph may be saved.
  */
-export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowGraph[] = []): ValidationIssue[] {
+export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowGraph[] = [], externalNodes: readonly WorkflowNode[] = [], depth = 0): ValidationIssue[] {
   const issues: ValidationIssue[] = []
+  if(depth>10)return [{code:'subflow-cycle',message:'任务节点嵌套超过 10 层'}]
+  for(const owner of graph.nodes)if(owner.config.type==='parallel-tasks')for(const task of owner.config.tasks)if(task.graph){
+    const visible=[...externalNodes,...upstreamNodes(graph,owner.id)]
+    const child={...task.graph,context:graph.context,webhook:graph.webhook}
+    const nested=[...validateGraph(child,subflows,visible,depth+1),...validatePublishConnections(child)]
+    for(const problem of nested)issues.push({...problem,nodeId:owner.id,message:`任务「${task.name}」：${problem.message}`})
+  }
+  for (const node of graph.nodes) if (node.config.type === 'parallel-tasks') for (const message of parallelConfigErrors(node.config, graph, subflows)) issues.push({ ...issue('unknown-subflow', { nodeId: node.id }), message })
   for (const node of graph.nodes) if (node.config.type === 'approval' && !validApprovalOutputName(approvalOutputName(node.config))) issues.push({ ...issue('declared-variable-empty', { nodeId: node.id }), message: '审核结果变量名无效：请使用英文字母、数字和下划线，且不能以数字开头或使用保留名称' })
   const destinations = webhookDestinations(graph.webhook)
   const destinationIds = new Set(destinations.map(item => item.id))
@@ -209,12 +222,22 @@ export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowG
         if (warning !== undefined) issues.push({ ...issue('subflow-input-type-mismatch', { nodeId: node.id }), message: warning })
       }
     }
+    if (node.config.type === 'file-download') {
+      const config = node.config
+      if (!config.selector.trim() || !Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0 || !Number.isFinite(config.maxSizeMb) || config.maxSizeMb < 1 || config.maxSizeMb > 1024 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.outputName)) issues.push(issue('file-download-config-invalid', { nodeId: node.id }))
+    }
     if (node.config.type === 'api-request') {
       const config = node.config
       if (!validApiUrl(config.url)) issues.push(issue('api-request-url-invalid', { nodeId: node.id }))
       if (!Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0) issues.push(issue('api-request-timeout-invalid', { nodeId: node.id }))
       if ([...(config.queryParams ?? []), ...(config.headers ?? [])].some(item => item.name.trim() === '')) issues.push(issue('api-request-parameter-empty', { nodeId: node.id }))
-      const bodyError = jsonRequestBodyTemplateError(config.body)
+      if (config.bodyType === 'multipart') {
+        const fields = config.formFields ?? []
+        if (['GET', 'HEAD'].includes(config.method.toUpperCase()) || fields.length === 0 || fields.some(field => !field.name.trim() || field.type === 'file' && field.value.kind === 'literal' && (field.value.value === '' || field.value.value === null))) {
+          issues.push({ ...issue('api-request-body-invalid', { nodeId: node.id }), message: '文件表单需要可携带请求体的方法、字段名称和文件来源' })
+        }
+      }
+      const bodyError = config.bodyType === 'multipart' ? undefined : jsonRequestBodyTemplateError(config.body)
       if (bodyError !== undefined) issues.push({ ...issue('api-request-body-invalid', { nodeId: node.id }), message: bodyError })
     }
     if (node.config.type === 'list-row-action') {
@@ -235,11 +258,11 @@ export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowG
         ? node.config.outputs?.filter(output => output.outputMode === 'declare').map(output => output.updateVariable ?? '') ?? []
         : node.config.type === 'agent'
           ? (node.config.outputs ?? []).filter(output => output.outputMode === 'declare').map(output => output.updateVariable ?? '')
-          : node.config.type === 'api-request' || node.config.type === 'api-listen' || node.config.type === 'extract' || node.config.type === 'transform' || node.config.type === 'image-recognition' || node.config.type === 'set-variable'
+          : node.config.type === 'file-download' || node.config.type === 'api-request' || node.config.type === 'api-listen' || node.config.type === 'extract' || node.config.type === 'transform' || node.config.type === 'image-recognition' || node.config.type === 'set-variable'
             ? node.config.outputMode === 'declare' ? [node.config.updateVariable] : []
             : []
     if (declaredTargets.some(name => name === undefined || name.trim() === '')) issues.push(issue('declared-variable-empty', { nodeId: node.id }))
-    if (bindingsOf(graph, node.id).some(binding => !bindingOk(graph, binding))) {
+    if (bindingsOf(graph, node.id).some(binding => !bindingOk({...graph,nodes:[...graph.nodes,...externalNodes]}, binding))) {
       issues.push(issue('unknown-binding', { nodeId: node.id }))
     }
   }
@@ -336,7 +359,7 @@ export function validatePublishConnections(graph: WorkflowGraph): ValidationIssu
         seen.add(key)
         const node = nodeById.get(id)
         if (!node || node.type === 'continue-loop' || node.type === 'end') continue
-        const browserDependent = ['click', 'type', 'extract', 'page-action', 'list-row-action', 'api-listen'].includes(node.type)
+        const browserDependent = ['file-download', 'click', 'type', 'extract', 'page-action', 'list-row-action', 'api-listen'].includes(node.type)
           || node.config.type === 'wait' && node.config.mode !== 'duration'
           || node.config.type === 'condition' && node.config.mode === 'element'
         const invalid = node.type === 'approval' || browserDependent && !pageReady || node.type === 'open-page' && node.config.type === 'open-page' && !node.config.url.trim()

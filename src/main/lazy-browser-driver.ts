@@ -4,7 +4,7 @@ interface BrowserSession { readonly driver: BrowserDriver }
 
 const PAGE_METHODS = new Set([
   'openPage', 'hover', 'click', 'waitUntilEnabled', 'selectOption', 'type', 'extract', 'waitForLoading',
-  'uploadFileFromUrl', 'extractList', 'extractListAuto', 'extractListAi', 'operateListRows', 'waitForResponse',
+  'downloadFile', 'uploadFileFromUrl', 'extractList', 'extractListAuto', 'extractListAi', 'operateListRows', 'waitForResponse',
   'waitForUrl', 'elementState', 'waitForPageSettled',
 ])
 
@@ -13,6 +13,7 @@ export function createLazyBrowserDriver<T extends BrowserSession>(
   fallback: BrowserDriver,
   openSession: () => Promise<T>,
   initialSession?: T,
+  signal?: AbortSignal,
 ): { driver: BrowserDriver; getSession: () => T | undefined } {
   let session = initialSession
   let opening: Promise<T> | undefined
@@ -56,7 +57,7 @@ export function createLazyBrowserDriver<T extends BrowserSession>(
         const source = session?.driver ?? target
         const method = source.requestApi
         if (method === undefined) throw new Error('当前驱动不支持接口请求')
-        return Reflect.apply(method, source, args)
+        return Reflect.apply(method, source, signal ? [{ ...(args[0] as object), signal }] : args)
       }
       if (property === 'waitFor') return (ms: number, selector?: string, state?: 'visible' | 'hidden') => {
         if (session === undefined && !selector?.trim()) return new Promise<void>(resolve => { setTimeout(resolve, Math.max(0, ms)) })
@@ -65,7 +66,7 @@ export function createLazyBrowserDriver<T extends BrowserSession>(
       if (typeof property === 'string' && PAGE_METHODS.has(property)) return (...args: unknown[]) => pageDriver().then(source => {
         const method = Reflect.get(source, property) as unknown
         if (typeof method !== 'function') throw new Error(`当前浏览器驱动不支持 ${property}`)
-        return Reflect.apply(method, source, args)
+        return Reflect.apply(method, source, property === 'downloadFile' && signal ? [...args.slice(0, 3), signal] : args)
       })
       return Reflect.get(target, property)
     },

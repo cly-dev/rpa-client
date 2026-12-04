@@ -1,3 +1,4 @@
+import { workflowCalls } from '@graph/parallel-tasks.ts'
 import type { ApprovalPrompt, JsonValue, WorkflowGraph, WorkflowLlmConfig } from '@graph/types.ts'
 import { RPA_SERVICE_URL } from '@graph/service-llms.ts'
 import { authToken, expireAuthSession } from './auth.ts'
@@ -358,7 +359,7 @@ export function getWorkflowRevision(baseUrl: string, id: string, version: number
 export async function loadSubflowBundle(baseUrl: string, root: WorkflowGraph, maxDepth = 10): Promise<WorkflowGraph[]> {
   const loaded = new Map<string, WorkflowGraph>()
   const visit = async (graph: WorkflowGraph, ancestry: readonly string[]): Promise<void> => {
-    for (const node of graph.nodes) {
+    for (const node of workflowCalls(graph)) {
       if (node.config.type !== 'call-subflow') continue
       const { workflowId, workflowVersion } = node.config
       if (workflowId.trim() === '' || workflowVersion === undefined) throw new Error(`调用子流程节点「${node.name}」尚未选择已发布版本`)

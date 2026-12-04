@@ -1,3 +1,4 @@
+import { taskOutputMappings } from '@graph/parallel-tasks.ts'
 import { approvalOutputName } from '../graph/approval-outputs.ts'
 import { reviewOutputs } from '../graph/approval-review.ts'
 import { NODE_CATALOG } from '@graph/catalog.ts'
@@ -29,6 +30,13 @@ function dryStep(
   outputs: Readonly<Record<string, NodeOutputs>>,
   loops: Map<string, { index: number; total: number }>,
 ): StepResult {
+  if (node.config.type === 'parallel-tasks') {
+    const config = node.config
+    return {message:`并行任务试运行：模拟 ${config.tasks.length} 个任务汇合，不执行真实任务`,outputs:{
+      [config.outputName]:{kind:'parallel-tasks',dryRun:true,status:'succeeded',completed:config.tasks.length,total:config.tasks.length,tasks:Object.fromEntries(config.tasks.map(task=>[task.id,{name:task.name,status:'succeeded',outputs:{}}]))},
+      ...Object.fromEntries(config.tasks.flatMap(task=>taskOutputMappings(task).map(mapping=>[mapping.name,null]))),
+    }}
+  }
   if (node.config.type === 'call-subflow') {
     const name = /^调用 (.+) v\d+$/.exec(node.name)?.[1] ?? node.config.workflowId
     return { message: `进入子流程「${name}」（ID：${node.config.workflowId}，版本：${node.config.workflowVersion === undefined ? '未指定' : `v${node.config.workflowVersion}`}，试运行）` }
@@ -70,6 +78,7 @@ function dryStep(
     const count = Array.isArray(source) ? source.length : 0
     return { message: `列表行操作试运行：目标数据 ${count} 条（未操作网页）`, outputs: { [node.config.outputName || 'listOperationResult']: { targetDataCount: count, dryRun: true } } }
   }
+  if (node.config.type === 'file-download') return { message: '文件下载试运行（未点击按钮，未生成真实文件）', outputs: { [node.config.outputName || 'downloadedFile']: null } }
   if (node.config.type === 'open-page') {
     return { message: `打开 ${node.config.url || '（空 URL）'}（试运行）`, outputs: { url: node.config.url } }
   }

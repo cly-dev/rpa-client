@@ -24,6 +24,18 @@ function graph(): WorkflowGraph {
 }
 
 describe('workflow webhook notifications', () => {
+  it('preserves per-node summary settings when importing and normalizing notifications', () => {
+    const workflow = graph()
+    const notification = { ...createNode('handoff', { x: 100, y: 0 }), notifications: { summary: true, onSuccess: true } }
+    const parsed = parseWorkflow(JSON.parse(JSON.stringify({ ...workflow, nodes: [...workflow.nodes, notification] })))
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const normalized = normalizeNotificationNodes(parsed.graph)
+    expect(normalized.nodes.find(node => node.id === notification.id)?.notifications?.summary).toBe(true)
+    expect(normalized.nodes[0]?.notifications?.summary).toBeUndefined()
+    expect(parseWorkflow(JSON.parse(JSON.stringify(normalized)))).toMatchObject({ ok: true, graph: { nodes: expect.arrayContaining([expect.objectContaining({ id: notification.id, notifications: expect.objectContaining({ summary: true }) })]) } })
+  })
+
   it('creates notification nodes with Webhook delivery enabled and requires a shared address', () => {
     const notification = createNode('handoff', { x: 100, y: 0 })
     expect(notification.name).toBe('通知')

@@ -35,6 +35,21 @@ function driver(branch: string, observed: string[]): BrowserDriver {
 }
 
 describe('image recognition node', () => {
+  it('records resize diagnostics without adding internal preparation data to business outputs', async () => {
+    const { graph, nodeId } = fixture()
+    const base = driver('case-paid', [])
+    const resizing: BrowserDriver = {
+      ...base,
+      async recognizeImage(images, instruction, cases, llm, comparisonPrompt) {
+        return { ...await base.recognizeImage!(images, instruction, cases, llm, comparisonPrompt), preparationLogs: ['待识别图片 1：9000×9000 → 4899×4899；估算 23716 个图片块'] }
+      },
+    }
+    const state = await runBrowser(graph, resizing, { onUpdate() {}, wait: async () => {} }, { variables: { photo: tinyPng } })
+    expect(state.status).toBe('succeeded')
+    expect(state.logs.some(line => line.message.includes('9000×9000 → 4899×4899'))).toBe(true)
+    expect(state.outputs[nodeId]?.imageResult).not.toHaveProperty('preparationLogs')
+  })
+
   it('preserves dynamic branch ports through workflow parsing and validation', () => {
     const { graph } = fixture()
     expect(validateGraph(graph)).toEqual([])
