@@ -1,4 +1,4 @@
-import { prepareVisionImages, isVisionImageLimitError } from './vision-image-preparation.ts'
+import { isVisionImageLimitError } from './vision-image-preparation.ts'
 import { openAsBlob } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { workflowFiles } from './workflow-files.ts'
@@ -960,9 +960,10 @@ async function recognizeImage(
   if (!llm.enabled) throw new Error(`AI 配置「${llm.name}」未启用`)
   if (llm.model.trim() === '') throw new Error(`AI 配置「${llm.name}」未填写模型`)
   if (sourceImages.length === 0) throw new Error('图片识别至少需要一张待识别图片')
-  const initial = await prepareVisionImages(sourceImages)
-  let images = initial.images
-  const preparationLogs = [...initial.logs]
+  // Pass source URLs/Base64 through as supplied. Decoding, validation and
+  // transcoding here added substantial latency before the model request.
+  const images = [...sourceImages]
+  const preparationLogs: string[] = []
   const references = images.filter(image => image.role === 'reference')
   const inputs = images.filter(image => image.role === 'input')
   if (inputs.length === 0) throw new Error('图片识别至少需要一张待识别图片')
@@ -977,6 +978,14 @@ async function recognizeImage(
     maxRetries: 1,
     configuration: { baseURL: langChainBaseUrl(llm) },
   })
+  let modelCallCount = 0
+  let modelElapsedMs = 0
+  const callModel = async <T,>(request: () => Promise<T>): Promise<T> => {
+    const startedAt = Date.now()
+    modelCallCount += 1
+    try { return await request() }
+    finally { modelElapsedMs += Date.now() - startedAt }
+  }
   const branches = cases.map(item => `case-${item.id}：${item.name}\n判断要求：${item.prompt}`).join('\n\n')
   const comparisonSection = references.length === 0
     ? '\n\n本次没有参考图片。请直接观察全部待识别图片，并根据可见内容独立判断每个候选场景；comparisons 可以为空。'
@@ -997,18 +1006,18 @@ async function recognizeImage(
   const invoke = async (images: readonly VisionImageInput[]): Promise<VisionRecognitionDecision> => {
     const messages = buildMessages(images)
     try {
-      const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'jsonMode' }).invoke(messages)
+      const raw = await callModel(() => model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'jsonMode' }).invoke(messages))
       return aggregateImageDecision(requireImageDecision(raw, 'JSON Mode'), cases)
     } catch (jsonModeError) {
       if (isVisionImageLimitError(jsonModeError)) throw jsonModeError
       try {
-        const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'functionCalling', strict: true }).invoke(messages)
+        const raw = await callModel(() => model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'functionCalling', strict: true }).invoke(messages))
         return aggregateImageDecision(requireImageDecision(raw, 'Function Calling'), cases)
       } catch (functionCallingError) {
         if (isVisionImageLimitError(functionCallingError)) throw functionCallingError
         try {
           const retryMessages = [...messages, new HumanMessage('上一次结构化输出失败。请压缩每条 reason、evidence 和 differences，只保留必要可见事实，并严格按照指定字段返回一个完整闭合的 JSON 对象。')]
-          const raw = await model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision_retry', method: 'jsonMode' }).invoke(retryMessages)
+          const raw = await callModel(() => model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision_retry', method: 'jsonMode' }).invoke(retryMessages))
           return aggregateImageDecision(requireImageDecision(raw, 'JSON Mode 重试'), cases)
         } catch (retryError) {
           if (isVisionImageLimitError(retryError)) throw retryError
@@ -1020,17 +1029,10 @@ async function recognizeImage(
   let decision: VisionRecognitionDecision
   try { decision = await invoke(images) }
   catch (error) {
-    if (!isVisionImageLimitError(error)) throw error
-    preparationLogs.push('模型报告图片尺寸超限，已进一步缩图后重试一次；不对原图重复切换输出格式')
-    const smaller = await prepareVisionImages(images, { patchBudget: 6000, maxEdge: 4096, forceScale: 0.5 })
-    images = smaller.images
-    preparationLogs.push(...smaller.logs)
-    try { decision = await invoke(images) }
-    catch (retryError) {
-      if (isVisionImageLimitError(retryError)) throw new Error(`图片已自动缩小并重试，仍超过模型图片限制，请裁剪关键区域或减少图片数量后重试。${imageCallError(retryError, images, llm.apiKey)}`)
-      throw retryError
-    }
+    if (isVisionImageLimitError(error)) throw new Error(`图片请求超过模型或服务端的请求体限制。已跳过图片预处理和缩图重试，请减少图片数量或直接提供较小的图片。${imageCallError(error, images, llm.apiKey)}`)
+    throw error
   }
+  preparationLogs.push(`视觉模型请求耗时：${modelElapsedMs}ms；请求次数：${modelCallCount}`)
   return preparationLogs.length ? { ...decision, preparationLogs } : decision
 }
 

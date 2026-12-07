@@ -217,5 +217,5 @@ export async function prepareVisionImages(images: readonly VisionImageInput[], o
 export function isVisionImageLimitError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
   const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
-  return status === 413 || /requires\s+[\d,]+\s+patches|exceed(?:s|ed|ing)[^\n]*(?:patch|pixel)|image[^\n]*(?:too large|dimensions?[^\n]*limit|resolution[^\n]*limit)/i.test(message)
+  return status === 413 || /request entity too large|entity too large|payload too large|request body too large|content length too large|requires\s+[\d,]+\s+patches|exceed(?:s|ed|ing)[^\n]*(?:patch|pixel)|image[^\n]*(?:too large|dimensions?[^\n]*limit|resolution[^\n]*limit)/i.test(message)
 }
