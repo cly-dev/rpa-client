@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises'
 import { workflowFiles } from './workflow-files.ts'
 import { capturePageFile } from './page-file-download.ts'
 import { typeRichContent } from './rich-input.ts'
+import { CURRENT_RETURN_FORM_SELECTOR, currentReturnSvgTarget, resolveCurrentReturnElement, resolveCurrentReturnSvg, waitForCurrentReturnElement, waitForCurrentReturnSvg } from './current-return-form.ts'
 import { pickedParentTail } from '@graph/picked-selector.ts'
+import { containerSelectorPath } from '@graph/container-selector.ts'
 import type { Browser, BrowserContext, Locator, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { ChatOpenAI } from '@langchain/openai'
@@ -28,7 +30,7 @@ export interface PlaywrightSession {
   close(): Promise<void>
 }
 
-export type ElementPickMode = 'element' | 'list' | 'list-container' | 'list-row' | 'row-element'
+export type ElementPickMode = 'element' | 'container' | 'text' | 'list' | 'list-container' | 'list-row' | 'row-element'
 
 export interface ElementPickOptions {
   readonly scopeSelector?: string
@@ -140,15 +142,17 @@ function normalizeFingerprintText(value: string): string {
 export function isStableClassName(value: string): boolean {
   const name = value.trim()
   if (name.length < 2 || name.length > 100) return false
+  if (/\d{6,}/.test(name)) return false
   if (/^(?:css|jsx|sc|emotion)-/i.test(name) || /^[a-f0-9]{6,}$/i.test(name) || /__[A-Za-z0-9_-]{5,}$/.test(name)) return false
   if (/(?:appear|enter|leave|exit)(?:-done|-active|-start)?$/i.test(name) || /(?:-appear|-enter|-leave|-exit)-/i.test(name)) return false
   return !name.split(/[_-]/).some(part => part.length >= 5 && /[a-z]/i.test(part) && /\d/.test(part) && /^[a-z0-9]+$/i.test(part))
 }
 
-/** Reject framework-generated IDs while keeping readable business IDs. */
+/** Reject generated IDs and document-specific numbers; keep semantic field IDs. */
 export function isStableElementId(value: string): boolean {
   const id = value.trim()
   if (id.length < 2 || id.length > 100 || /^\d+$/.test(id)) return false
+  if (/\d{6,}/.test(id)) return false
   if (/^:r[\w-]*:$/i.test(id) || /^(?:rc_select|react-select|headlessui|radix)[-_]/i.test(id) || /^(?:arco|mui|chakra)-.*-\d+$/i.test(id)) return false
   if (/^[a-f0-9]{12,}$/i.test(id) || /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) return false
   return true
@@ -554,7 +558,66 @@ export async function resolveReadablePopupTextLocator(
   return options[0]!
 }
 
+/** New picks retain the exact field path, with the current order resolved at replay time. */
+function currentReturnPickedLocator(page: Page, selector: string): ((form: Locator) => Locator) | undefined {
+  const readable = parseReadableScopedTextSelector(selector)
+  const fingerprint = parseElementFingerprint(selector)
+  const path = readable?.parentPath ?? fingerprint?.css ?? selector.trim()
+  if (path !== CURRENT_RETURN_FORM_SELECTOR && !path.startsWith(`${CURRENT_RETURN_FORM_SELECTOR} `)) return undefined
+  const inside = (form: Locator, fullPath: string): Locator => {
+    const relative = fullPath.slice(CURRENT_RETURN_FORM_SELECTOR.length).trim()
+    return relative === '' ? form : form.locator(relative.startsWith('>') ? `:scope ${relative}` : relative)
+  }
+  return form => {
+    const root = inside(form, path)
+    if (readable !== undefined) {
+      const matches = root.getByText(readable.text, { exact: true })
+      return readable.textIndex === undefined ? matches : matches.visible().nth(readable.textIndex)
+    }
+    if (fingerprint === undefined) return root
+    const target = root.and(page.locator(fingerprint.tag || '*'))
+    if (fingerprint.text === '') return target
+    const escaped = fingerprint.text.trim().split(/\s+/).map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+    return target.filter({ hasText: new RegExp(`^\\s*${escaped}${fingerprint.text.length === 300 ? '' : '\\s*$'}`) })
+  }
+}
+
+async function resolveContainerLocator(page: Page, path: string, timeoutMs: number, requireVisible = true): Promise<Locator> {
+  const currentReturn = currentReturnPickedLocator(page, path)
+  if (currentReturn !== undefined) return resolveCurrentReturnElement(page, currentReturn, timeoutMs, requireVisible, '容器')
+  const deadline = Date.now() + Math.max(1, timeoutMs)
+  do {
+    const matches = requireVisible ? page.locator(path).visible() : page.locator(path)
+    const count = await matches.count()
+    if (count > 1) throw new Error(`容器定位存在歧义：完整路径匹配到 ${count} 个元素；不会按内容或扩大范围定位，请重新拾取具体容器`)
+    if (count === 1) return matches
+    if (Date.now() >= deadline) break
+    await page.waitForTimeout(Math.min(100, Math.max(1, deadline - Date.now())))
+  } while (Date.now() <= deadline)
+  throw new Error(`等待容器超时（${timeoutMs}ms）：仅匹配完整路径「${path}」，未按内容或扩大范围定位`)
+}
+
+async function waitForContainerLocator(page: Page, path: string, state: 'visible' | 'hidden', timeoutMs: number): Promise<void> {
+  const currentReturn = currentReturnPickedLocator(page, path)
+  if (currentReturn !== undefined) return waitForCurrentReturnElement(page, currentReturn, state, timeoutMs, '容器')
+  const deadline = Date.now() + Math.max(1, timeoutMs)
+  do {
+    const count = await page.locator(path).visible().count()
+    if (count > 1) throw new Error(`容器定位存在歧义：完整路径匹配到 ${count} 个可见元素；不会按内容或扩大范围定位`)
+    if ((state === 'visible' && count === 1) || (state === 'hidden' && count === 0)) return
+    if (Date.now() >= deadline) break
+    await page.waitForTimeout(Math.min(100, Math.max(1, deadline - Date.now())))
+  } while (Date.now() <= deadline)
+  throw new Error(`等待容器${state === 'visible' ? '出现' : '消失'}超时（${timeoutMs}ms）：仅匹配完整路径「${path}」，未扩大范围`)
+}
+
 async function resolveTargetLocator(page: Page, selector: string, timeoutMs: number, requireVisible = true): Promise<Locator> {
+  const container = containerSelectorPath(selector)
+  if (container !== undefined) return resolveContainerLocator(page, container, timeoutMs, requireVisible)
+  const currentReturnTarget = currentReturnSvgTarget(selector)
+  if (currentReturnTarget !== undefined) return resolveCurrentReturnSvg(page, currentReturnTarget, timeoutMs, requireVisible)
+  const currentReturnPicked = currentReturnPickedLocator(page, selector)
+  if (currentReturnPicked !== undefined) return resolveCurrentReturnElement(page, currentReturnPicked, timeoutMs, requireVisible)
   const readable = parseReadableScopedTextSelector(selector)
   if (readable !== undefined) {
     if (isDropdownPopupParentPath(readable.parentPath)) return resolveReadablePopupTextLocator(page, readable, timeoutMs)
@@ -646,6 +709,12 @@ export async function waitForPickedSelector(
   timeoutMs: number,
 ): Promise<void> {
   const timeout = Math.max(1, timeoutMs)
+  const container = containerSelectorPath(selector)
+  if (container !== undefined) return waitForContainerLocator(page as Page, container, state, timeout)
+  const currentReturnTarget = currentReturnSvgTarget(selector)
+  if (currentReturnTarget !== undefined) return waitForCurrentReturnSvg(page as Page, currentReturnTarget, state, timeout)
+  const currentReturnPicked = currentReturnPickedLocator(page as Page, selector)
+  if (currentReturnPicked !== undefined) return waitForCurrentReturnElement(page as Page, currentReturnPicked, state, timeout)
   const readable = parseReadableScopedTextSelector(selector)
   if (readable !== undefined) {
     if (state === 'visible' && isDropdownPopupParentPath(readable.parentPath)) {
@@ -668,6 +737,92 @@ export async function waitForPickedSelector(
     return
   }
   await page.locator(selector).first().waitFor({ state, timeout })
+}
+
+/** Standalone wait nodes never relax a picked parent or search another form. */
+export async function waitForConditionSelector(page: Page, selector: string, state: 'visible' | 'hidden', timeoutMs: number): Promise<void> {
+  const container = containerSelectorPath(selector)
+  if (container !== undefined) return waitForContainerLocator(page, container, state, timeoutMs)
+  const currentReturnTarget = currentReturnSvgTarget(selector)
+  if (currentReturnTarget !== undefined) return waitForCurrentReturnSvg(page, currentReturnTarget, state, timeoutMs)
+  const currentReturnPicked = currentReturnPickedLocator(page, selector)
+  if (currentReturnPicked !== undefined) return waitForCurrentReturnElement(page, currentReturnPicked, state, timeoutMs)
+  const timeout = Math.max(1, timeoutMs)
+  const deadline = Date.now() + timeout
+  const readable = parseReadableScopedTextSelector(selector)
+  const fingerprint = parseElementFingerprint(selector)
+  const parentPath = readable?.parentPath ?? fingerprint?.parentPath
+  const identity = fingerprint === undefined ? undefined : {
+    ...fingerprint,
+    attributes: Object.fromEntries(Object.entries(fingerprint.attributes).filter(([name, value]) => name !== 'id' || isStableElementId(value))),
+  }
+  let matches: Locator
+  if (readable !== undefined) {
+    matches = page.locator(readable.parentPath).getByText(readable.text, { exact: true })
+  } else if (fingerprint !== undefined) {
+    matches = parentPath?.trim()
+      ? page.locator(fingerprint.tag || '*').and(page.locator(parentPath).locator(':scope, :scope *'))
+      : page.locator(fingerprint.css)
+  } else if (selector.startsWith('text-exact:')) {
+    const text = selector.slice('text-exact:'.length).trim()
+    if (text === '') throw new Error('精确文本选择器不能为空')
+    matches = page.getByText(text, { exact: true })
+  } else matches = page.locator(selector)
+
+  do {
+    const visible = matches.visible()
+    const indices = identity === undefined
+      ? Array.from({ length: await visible.count() }, (_, index) => index)
+      : await visible.evaluateAll((elements, identity) => {
+        const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 300)
+        const expectedText = normalize(identity.text)
+        let candidates = elements.map((element, index) => ({ element, index })).filter(({ element }) =>
+          expectedText === '' || normalize((element as HTMLElement).innerText || element.textContent || '') === expectedText)
+        // A unique target inside the exact parent wins before any recovery rule.
+        if (candidates.length <= 1) return candidates.map(item => item.index)
+        for (const name of ['id', 'data-testid', 'data-id', 'data-key', 'data-row-key', 'data-action', 'name', 'aria-label', 'placeholder', 'title', 'type']) {
+          const value = identity.attributes[name]
+          if (!value) continue
+          const narrowed = candidates.filter(({ element }) => element.getAttribute(name) === value)
+          if (narrowed.length > 0) candidates = narrowed
+        }
+        if (identity.role) {
+          const roleOf = (element: Element): string => {
+            const explicit = element.getAttribute('role')
+            if (explicit) return explicit
+            const tag = element.tagName.toLowerCase()
+            if (tag === 'button') return 'button'
+            if (tag === 'a' && element.hasAttribute('href')) return 'link'
+            if (tag === 'select') return 'combobox'
+            if (tag === 'textarea') return 'textbox'
+            if (tag === 'input') return ['button', 'submit', 'reset'].includes(element.getAttribute('type') ?? 'text') ? 'button' : 'textbox'
+            return ''
+          }
+          const narrowed = candidates.filter(({ element }) => roleOf(element) === identity.role)
+          if (narrowed.length > 0) candidates = narrowed
+        }
+        if (identity.classes.length > 0) {
+          const narrowed = candidates.filter(({ element }) => identity.classes.every(name => element.classList.contains(name)))
+          if (narrowed.length > 0) candidates = narrowed
+        }
+        if (candidates.length > 1) {
+          const cssMatches = candidates.filter(({ element }) => { try { return element.matches(identity.css) } catch { return false } })
+          if (cssMatches.length === 1) return [cssMatches[0]!.index]
+          // One visual label can have nested wrappers of the same tag and text.
+          candidates = candidates.filter(item => !candidates.some(other => item !== other && item.element.contains(other.element)))
+        }
+        return candidates.map(item => item.index)
+      }, identity)
+    const indexed = readable?.textIndex
+    if (indices.length > 1 && indexed === undefined) {
+      throw new Error(`等待节点元素定位存在歧义：${parentPath ? `完整父级 DOM「${parentPath}」内` : '当前选择器'}仍匹配到 ${indices.length} 个可见元素；未扩大定位范围，请重新拾取具体目标`)
+    }
+    const found = indexed === undefined ? indices.length === 1 : indices[indexed] !== undefined
+    if ((state === 'visible' && found) || (state === 'hidden' && !found)) return
+    if (Date.now() >= deadline) break
+    await page.waitForTimeout(Math.min(100, Math.max(1, deadline - Date.now())))
+  } while (Date.now() <= deadline)
+  throw new Error(`等待元素${state === 'visible' ? '出现' : '消失'}超时（${timeout}ms）${parentPath ? `：仅在完整父级 DOM「${parentPath}」内定位，未扩大范围` : ''}`)
 }
 
 async function requestApiDirect(config: ApiRequestOptions, baseUrl = ''): Promise<{ data: JsonValue; url: string; status: number }> {
@@ -1524,7 +1679,9 @@ function createDriver(page: Page): BrowserDriver {
       return { fileName, mimeType, size: buffer.byteLength }
     },
     async extract(selector: string): Promise<string> {
-      return (await (await resolveTargetLocator(page, selector, 30_000)).innerText()).trim()
+      // Empty containers may have no rendered width; their current content is
+      // still a valid extraction result. Legacy text picks keep visible replay.
+      return (await (await resolveTargetLocator(page, selector, 30_000, containerSelectorPath(selector) === undefined)).innerText()).trim()
     },
     async extractList(rowSelector: string, fields: readonly { name: string; selector: string; attribute?: string }[]): Promise<readonly Record<string, import('@graph/types.ts').JsonValue>[]> {
       const rows = parseElementFingerprint(rowSelector) === undefined ? page.locator(rowSelector) : await resolveTargetLocator(page, rowSelector, 30_000)
@@ -1609,9 +1766,14 @@ function createDriver(page: Page): BrowserDriver {
       if (!Array.isArray(parsed.items)) throw new Error('AI 返回结果不是 items 数组')
       return parsed.items.filter((item): item is Record<string, JsonValue> => typeof item === 'object' && item !== null && !Array.isArray(item))
     },
+    waitForCondition: (ms, selector, state) => waitForConditionSelector(page, selector, state, ms),
     async waitFor(ms: number, selector: string, state: 'visible' | 'hidden' = 'visible'): Promise<void> {
       if (selector.trim() === '') {
         await page.waitForTimeout(Math.max(0, ms))
+        return
+      }
+      if (currentReturnPickedLocator(page, selector) !== undefined) {
+        await waitForPickedSelector(page, selector, state, ms)
         return
       }
       const fingerprint = parseElementFingerprint(selector)
@@ -1695,26 +1857,59 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     }
   let validationMessage = ''
   while (true) {
-    const picked = await page.evaluate(({ pickMode, validationMessage }) => new Promise<PickedElement>(resolve => {
+    const picked = await page.evaluate(({ pickMode, validationMessage }) => new Promise<PickedElement>((resolve, reject) => {
     const fingerprintPrefix = 'rpa-fingerprint:'
     const panel = document.createElement('div')
     panel.id = '__rpa_picker_panel__'
-    panel.innerHTML = '<div class="rpa-picker-title">RPA 元素拾取</div><span>移动鼠标预览，点击页面元素后确认</span><div class="rpa-picker-label">当前 Hover 元素</div><div class="rpa-picker-hover">未检测到</div><div class="rpa-picker-label">已选中元素</div><div class="rpa-picker-status">尚未选择</div><code></code><div class="rpa-picker-actions"><button type="button" data-action="copy">复制选择器</button><button type="button" data-action="confirm">确认拾取</button><button type="button" data-action="cancel">取消</button></div>'
-    Object.assign(panel.style, { position: 'fixed', zIndex: '2147483647', top: '16px', right: '16px', width: '240px', padding: '12px', borderRadius: '10px', background: '#111827', color: '#fff', font: '13px/1.4 Segoe UI, sans-serif', boxShadow: '0 8px 24px rgba(0,0,0,.3)' })
+    panel.innerHTML = '<div class="rpa-picker-header"><div class="rpa-picker-title">RPA 元素拾取</div><button type="button" data-action="toggle" aria-expanded="true" aria-controls="__rpa_picker_content__">收起</button></div><div id="__rpa_picker_content__" class="rpa-picker-body"><span>移动鼠标预览，点击页面元素后确认</span><div class="rpa-picker-label">当前 Hover 元素</div><div class="rpa-picker-hover">未检测到</div><div class="rpa-picker-label">已选中元素</div><div class="rpa-picker-status">尚未选择</div><code></code><div class="rpa-picker-actions"><button type="button" data-action="copy">复制选择器</button><button type="button" data-action="confirm">确认拾取</button><button type="button" data-action="cancel">取消</button></div></div>'
+    Object.assign(panel.style, { position: 'fixed', zIndex: '2147483647', top: '16px', right: '16px', width: '264px', boxSizing: 'border-box', padding: '12px', borderRadius: '10px', background: '#111827', color: '#fff', font: '13px/1.4 Segoe UI, sans-serif', boxShadow: '0 8px 24px rgba(0,0,0,.3)' })
+    const header = panel.querySelector('.rpa-picker-header') as HTMLElement
+    const title = panel.querySelector('.rpa-picker-title') as HTMLElement
+    const body = panel.querySelector('.rpa-picker-body') as HTMLElement
+    const toggle = panel.querySelector('[data-action="toggle"]') as HTMLButtonElement
     const span = panel.querySelector('span') as HTMLElement
     const code = panel.querySelector('code') as HTMLElement
     const copy = panel.querySelector('[data-action="copy"]') as HTMLButtonElement
     const confirm = panel.querySelector('[data-action="confirm"]') as HTMLButtonElement
     const cancel = panel.querySelector('[data-action="cancel"]') as HTMLButtonElement
+    let containerPreview: HTMLElement | undefined
+    let containerMatches: HTMLElement | undefined
+    let parentButton: HTMLButtonElement | undefined
+    let childButton: HTMLButtonElement | undefined
+    if (pickMode === 'container') {
+      const controls = document.createElement('div')
+      controls.innerHTML = '<div class="rpa-picker-label">容器定位 · 内容仅供预览</div><div data-container-preview></div><div data-container-matches></div><div style="display:flex;gap:6px;margin-top:8px"><button type="button" data-action="parent" disabled>选择父级</button><button type="button" data-action="child" disabled>返回子级</button></div>'
+      body.insertBefore(controls, body.querySelector('.rpa-picker-actions'))
+      containerPreview = controls.querySelector('[data-container-preview]') as HTMLElement
+      containerMatches = controls.querySelector('[data-container-matches]') as HTMLElement
+      parentButton = controls.querySelector('[data-action="parent"]') as HTMLButtonElement
+      childButton = controls.querySelector('[data-action="child"]') as HTMLButtonElement
+      for (const button of [parentButton, childButton]) Object.assign(button.style, { border: '0', borderRadius: '6px', padding: '6px', cursor: 'pointer' })
+      Object.assign(containerPreview.style, { maxHeight: '64px', overflow: 'auto', overflowWrap: 'anywhere', color: '#d1d5db' })
+    }
     const hoverInfo = panel.querySelector('.rpa-picker-hover') as HTMLElement
     const status = panel.querySelector('.rpa-picker-status') as HTMLElement
     if (validationMessage !== '') {
       const warning = document.createElement('div')
       warning.textContent = validationMessage
       Object.assign(warning.style, { marginTop: '8px', padding: '7px', borderRadius: '6px', background: '#7f1d1d', color: '#fecaca', fontSize: '12px' })
-      panel.querySelector('.rpa-picker-title')?.insertAdjacentElement('afterend', warning)
+      body.prepend(warning)
     }
-    Object.assign(panel.querySelector('.rpa-picker-title')?.['style'] ?? {}, { fontWeight: '700', fontSize: '14px' })
+    Object.assign(header.style, { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' })
+    Object.assign(title.style, { fontWeight: '700', fontSize: '14px' })
+    Object.assign(toggle.style, { border: '0', borderRadius: '6px', padding: '5px 9px', cursor: 'pointer', background: '#374151', color: '#fff', font: 'inherit', whiteSpace: 'nowrap' })
+    let collapsed = false
+    toggle.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation()
+      collapsed = !collapsed
+      body.style.display = collapsed ? 'none' : 'block'
+      title.style.display = collapsed ? 'none' : 'block'
+      panel.style.width = collapsed ? '108px' : '264px'
+      panel.style.padding = collapsed ? '6px' : '12px'
+      toggle.style.width = collapsed ? '100%' : 'auto'
+      toggle.textContent = collapsed ? '展开拾取' : '收起'
+      toggle.setAttribute('aria-expanded', String(!collapsed))
+    })
     Object.assign(span.style, { display: 'block', marginTop: '5px', color: '#d1d5db' })
     Object.assign(panel.querySelector('.rpa-picker-label')?.['style'] ?? {}, { marginTop: '9px', color: '#9ca3af', fontSize: '11px' })
     Object.assign(hoverInfo.style, { marginTop: '3px', color: '#fbbf24', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' })
@@ -1734,6 +1929,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     const stableClass = (value: string): boolean => {
       const name = value.trim()
       if (name.length < 2 || name.length > 100) return false
+      if (/\d{6,}/.test(name)) return false
       if (/^(?:css|jsx|sc|emotion)-/i.test(name) || /^[a-f0-9]{6,}$/i.test(name) || /__[A-Za-z0-9_-]{5,}$/.test(name)) return false
       if (/(?:appear|enter|leave|exit)(?:-done|-active|-start)?$/i.test(name) || /(?:-appear|-enter|-leave|-exit)-/i.test(name)) return false
       return !name.split(/[_-]/).some(part => part.length >= 5 && /[a-z]/i.test(part) && /\d/.test(part) && /^[a-z0-9]+$/i.test(part))
@@ -1741,6 +1937,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     const stableId = (value: string): boolean => {
       const id = value.trim()
       if (id.length < 2 || id.length > 100 || /^\d+$/.test(id)) return false
+      if (/\d{6,}/.test(id)) return false
       if (/^:r[\w-]*:$/i.test(id) || /^(?:rc_select|react-select|headlessui|radix)[-_]/i.test(id) || /^(?:arco|mui|chakra)-.*-\d+$/i.test(id)) return false
       if (/^[a-f0-9]{12,}$/i.test(id) || /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) return false
       return true
@@ -1749,18 +1946,24 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     const cssModuleClassFragment = (element: Element): string | undefined => {
       for (const name of Array.from(element.classList)) {
         const match = name.match(/([A-Za-z][A-Za-z0-9]*__[A-Za-z][A-Za-z0-9]*)--[A-Za-z0-9_-]+/)
-        if (match?.[1]) return match[1]
+        if (match?.[1] && !/\d{6,}/.test(match[1])) return match[1]
       }
       return undefined
     }
     const structuralSelector = (element: Element): string => {
       if (element === document.documentElement) return 'html'
+      const inReturnForm = element.closest('[id^="returnItemForm_RT"]') !== null
       const parts: string[] = []
       let current: Element | null = element
       while (current !== null && current !== document.documentElement) {
+        if (current.matches('[id^="returnItemForm_RT"]')) {
+          parts.unshift('[id^="returnItemForm_RT"]')
+          break
+        }
         const tag = current.tagName.toLowerCase()
         let part = tag
-        if (stableId(current.id)) part = `#${CSS.escape(current.id)}`
+        const useId = !inReturnForm && stableId(current.id)
+        if (useId) part = `#${CSS.escape(current.id)}`
         else if (current.parentElement !== null) {
           const stableClasses = Array.from(current.classList).filter(stableClass).slice(0, 3)
           if (stableClasses.length > 0) part += stableClasses.map(name => `.${CSS.escape(name)}`).join('')
@@ -1770,7 +1973,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
           part += `:nth-of-type(${sameTagSiblings.indexOf(current) + 1})`
         }
         parts.unshift(part)
-        if (stableId(current.id)) break
+        if (useId) break
         current = current.parentElement
       }
       if (current === document.documentElement) parts.unshift('html')
@@ -1793,6 +1996,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     const scopeForParentPath = (element: Element): Element | null => {
       let current: Element | null = element
       while (current !== null) {
+        if (current.matches('[id^="returnItemForm_RT"]')) return current
         const parent: Element | null = current.parentElement
         if (parent !== null && isRepeatingContainer(parent)) return current
         current = parent
@@ -1801,12 +2005,13 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     }
     const selector = (element: Element): string => {
       const html = element as HTMLElement
+      if (element.closest('[id^="returnItemForm_RT"]') !== null) return structuralSelector(element)
       if (stableId(html.id)) {
         const candidate = unique(`#${CSS.escape(html.id)}`)
         if (candidate !== undefined) return candidate
       }
       for (const [attribute, value] of [['data-testid', html.getAttribute('data-testid')], ['data-id', html.getAttribute('data-id')], ['data-key', html.getAttribute('data-key')], ['data-row-key', html.getAttribute('data-row-key')], ['data-action', html.getAttribute('data-action')], ['name', html.getAttribute('name')], ['aria-label', html.getAttribute('aria-label')], ['placeholder', html.getAttribute('placeholder')], ['autocomplete', html.getAttribute('autocomplete')], ['title', html.getAttribute('title')]]) {
-        if (value !== null && value !== '') {
+        if (value !== null && value !== '' && !/\d{6,}/.test(value)) {
           const candidate = unique(`[${attribute}="${CSS.escape(value)}"]`)
           if (candidate !== undefined) return candidate
         }
@@ -1831,12 +2036,101 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       }
       return structuralSelector(element)
     }
+    const svgAttributeSelector = (element: Element): string => {
+      const returnForm = element.closest('[id^="returnItemForm_RT"]')
+      if (returnForm === null && stableId(element.id)) {
+        const byId = unique(`#${CSS.escape(element.id)}`)
+        if (byId !== undefined) return byId
+      }
+      const businessSelectors = (target: Element): string[] => {
+        const tag = target.tagName.toLowerCase()
+        const candidates: string[] = []
+        if (stableId(target.id)) candidates.push(`#${CSS.escape(target.id)}`)
+        for (const name of ['data-testid', 'data-field', 'data-name', 'data-id', 'data-key', 'data-row-key', 'data-action', 'name', 'aria-label', 'title']) {
+          const value = target.getAttribute(name)
+          if (value?.trim() && !/\d{6,}/.test(value)) candidates.push(`${tag}[${name}="${cssString(value)}"]`)
+        }
+        const fragment = cssModuleClassFragment(target)
+        if (fragment !== undefined) candidates.push(`${tag}[class*="${cssString(`${fragment}--`)}"]`)
+        return candidates
+      }
+      const targets = businessSelectors(element)
+      const stableClasses = Array.from(element.classList).filter(stableClass)
+      targets.push(`${element.tagName.toLowerCase()}${stableClasses.map(name => `.${CSS.escape(name)}`).join('')}`)
+      if (returnForm !== null) {
+        const prefix = '[id^="returnItemForm_RT"]'
+        const orderNumber = /\d+$/.exec(returnForm.id)?.[0]
+        const reusable = (selector: string): boolean => !selector.startsWith('#')
+          && !/\[(?:data-id|data-key|data-row-key)=/.test(selector)
+          && !selector.includes(returnForm.id)
+          && (orderNumber === undefined || !selector.includes(orderNumber))
+        const moduleFragment = cssModuleClassFragment(element)
+        const returnTargets = [...new Set([
+          ...(moduleFragment === undefined ? [] : [`${element.tagName.toLowerCase()}[class*="${cssString(`${moduleFragment}--`)}"]`]),
+          ...targets.filter(reusable),
+        ])]
+        const identifiesPicked = (candidate: string): boolean => {
+          try { const matches = returnForm.querySelectorAll(candidate); return matches.length === 1 && matches[0] === element }
+          catch { return false }
+        }
+        // Keep only the reusable field path within the form. The active return
+        // form is resolved afresh during every replay, never by this order ID.
+        for (let parent = element.parentElement; parent !== null && parent !== returnForm; parent = parent.parentElement) {
+          for (const scope of businessSelectors(parent).filter(reusable)) {
+            for (const target of returnTargets) {
+              const relative = `${scope} ${target}`
+              if (identifiesPicked(relative)) return `${prefix} ${relative}`
+            }
+          }
+        }
+        for (const target of returnTargets) if (identifiesPicked(target)) return `${prefix} ${target}`
+        const parts: string[] = []
+        for (let current: Element | null = element; current !== null && current !== returnForm; current = current.parentElement) {
+          const tag = current.tagName.toLowerCase()
+          const fragment = cssModuleClassFragment(current)
+          const classes = Array.from(current.classList).filter(stableClass).slice(0, 3)
+          let part = fragment === undefined ? `${tag}${classes.map(name => `.${CSS.escape(name)}`).join('')}` : `${tag}[class*="${cssString(`${fragment}--`)}"]`
+          const siblings = Array.from(current.parentElement?.children ?? []).filter(sibling => sibling.tagName === current!.tagName)
+          part += `:nth-of-type(${siblings.indexOf(current) + 1})`
+          parts.unshift(part)
+        }
+        return `${prefix} > ${parts.join(' > ')}`
+      }
+      // Capture a business scope even if the SVG is currently unique: another
+      // order form can render the exact same icon during the next replay.
+      for (let parent = element.parentElement; parent !== null && parent !== document.documentElement; parent = parent.parentElement) {
+        for (const scope of businessSelectors(parent)) {
+          let anchoredScope = scope
+          // Field names repeat across order forms. Keep the enclosing form's
+          // unique ID as well, instead of treating one field name as global.
+          for (let ancestor = parent.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+            if (!stableId(ancestor.id)) continue
+            const anchor = unique(`#${CSS.escape(ancestor.id)}`)
+            if (anchor === undefined) continue
+            anchoredScope = `${anchor} ${scope}`
+            break
+          }
+          for (const target of targets) {
+            const scoped = unique(`${anchoredScope} ${target}`)
+            if (scoped !== undefined) return scoped
+          }
+        }
+      }
+      for (const target of targets) {
+        const candidate = unique(target)
+        if (candidate !== undefined) return candidate
+      }
+      return structuralSelector(element)
+    }
     const fingerprint = (element: Element): string => {
+      // SVGs have no identifying text. Prefer business attributes and a scoped,
+      // hash-independent CSS Modules fragment over text-fingerprint recovery.
+      if (pickMode !== 'text' && element.namespaceURI === 'http://www.w3.org/2000/svg') return svgAttributeSelector(element)
       const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 300)
       const attributeNames = ['id', 'data-testid', 'data-id', 'data-key', 'data-row-key', 'data-action', 'name', 'aria-label', 'placeholder', 'title', 'autocomplete', 'type']
       const attributes = (target: Element): Record<string, string> => Object.fromEntries(attributeNames.flatMap(name => {
         const value = target.getAttribute(name)
-        return value === null || value === '' ? [] : [[name, value]]
+        return value === null || value === '' || /\d{6,}/.test(value) || (name === 'id' && !stableId(value)) ? [] : [[name, value]]
       }))
       const nearbyText = (target: Element): string[] => [
         target.previousElementSibling?.textContent,
@@ -1871,7 +2165,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
         if (contexts.length >= 6) break
       }
       const html = element as HTMLElement
-      if (stableId(html.id)) {
+      if (pickMode !== 'text' && html.closest('[id^="returnItemForm_RT"]') === null && stableId(html.id)) {
         const idSelector = unique(`#${CSS.escape(html.id)}`)
         if (idSelector !== undefined) return idSelector
       }
@@ -1879,7 +2173,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       const attrs = attributes(element)
       if (row !== null) {
         const key = row.getAttribute('data-key') || row.getAttribute('data-value')
-        if (key !== null && key !== '' && attrs['data-key'] === undefined) attrs['data-key'] = key
+        if (key !== null && key !== '' && !/\d{6,}/.test(key) && attrs['data-key'] === undefined) attrs['data-key'] = key
       }
       const text = normalize(html.innerText || element.textContent || '')
       const tree = element.closest('.arco-tree, [role="tree"]')
@@ -1960,7 +2254,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
         if (treeitem !== null) return treeitem as HTMLElement
       }
       const control = element.closest('button,input,select,textarea,[role="button"],[role="combobox"],[contenteditable="true"]')
-      return (control ?? element) as HTMLElement
+      return (control ?? (element.namespaceURI === 'http://www.w3.org/2000/svg' ? element.closest('svg') : null) ?? element) as HTMLElement
     }
     const listContainerTarget = (element: Element): HTMLElement => {
       // Prefer semantic list roots. A click on a cell or option should bind
@@ -2038,7 +2332,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       const attributes = ['data-testid', 'data-action', 'name', 'aria-label', 'placeholder', 'title', 'role']
       for (const attribute of attributes) {
         const value = element.getAttribute(attribute)
-        if (value !== null && value !== '') {
+        if (value !== null && value !== '' && !/\d{6,}/.test(value)) {
           const candidate = `${tag}[${attribute}="${CSS.escape(value)}"]`
           if (accepts(candidate)) return candidate
         }
@@ -2108,7 +2402,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       }
       return selector(element)
     }
-    const targetForMode = (element: Element): HTMLElement => pickMode === 'list' || pickMode === 'list-container'
+    const targetForMode = (element: Element): HTMLElement => pickMode === 'container' || pickMode === 'text' ? element as HTMLElement : pickMode === 'list' || pickMode === 'list-container'
       ? listContainerTarget(element)
       : pickMode === 'list-row'
         ? repeatedRowTarget(element)
@@ -2121,7 +2415,50 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     let selected: HTMLElement | undefined
     let selectedOptionValue: string | undefined
     let selectedCopySelector = ''
-    const cleanup = (): void => { document.removeEventListener('mouseover', over, true); document.removeEventListener('mouseout', out, true); document.removeEventListener('pointerdown', click, true); document.removeEventListener('mousedown', click, true); document.removeEventListener('click', click, true); style.remove(); panel.remove() }
+    const containerChildren: HTMLElement[] = []
+    const showContainerSelection = (): void => {
+      if (pickMode !== 'container' || selected === undefined) return
+      const path = structuralSelector(selected)
+      selectedCopySelector = `container:${path}`
+      code.textContent = selectedCopySelector
+      code.title = selectedCopySelector
+      const returnForm = selected.closest('[id^="returnItemForm_RT"]')
+      const relative = returnForm === null ? path : path.slice('[id^="returnItemForm_RT"]'.length).trim()
+      const count = returnForm === null ? document.querySelectorAll(path).length
+        : relative === '' ? 1 : returnForm.querySelectorAll(`:scope ${relative}`).length
+      if (containerPreview) containerPreview.textContent = ((selected as HTMLElement).innerText || selected.textContent || '').trim().slice(0, 300) || '（容器内容为空）'
+      if (containerMatches) containerMatches.textContent = `${returnForm === null ? '完整路径' : '当前表单内'}匹配：${count} 个元素`
+      status.textContent = `已选中容器：${selected.tagName.toLowerCase()}`
+      hoverInfo.textContent = selected.tagName.toLowerCase()
+      if (parentButton) parentButton.disabled = selected.parentElement === null || ['BODY', 'HTML'].includes(selected.parentElement.tagName)
+      if (childButton) childButton.disabled = containerChildren.length === 0
+      copy.disabled = count !== 1
+      confirm.disabled = count !== 1
+      highlighted?.removeAttribute('data-rpa-picker-hover')
+      highlighted = selected
+      selected.setAttribute('data-rpa-picker-hover', 'true')
+    }
+    parentButton?.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation()
+      if (!selected?.parentElement || ['BODY', 'HTML'].includes(selected.parentElement.tagName)) return
+      containerChildren.push(selected)
+      selected = selected.parentElement
+      showContainerSelection()
+    })
+    childButton?.addEventListener('click', event => {
+      event.preventDefault(); event.stopPropagation()
+      const child = containerChildren.pop()
+      if (child !== undefined) { selected = child; showContainerSelection() }
+    })
+    const cleanup = (): void => { document.removeEventListener('mouseover', over, true); document.removeEventListener('mouseout', out, true); document.removeEventListener('pointerdown', click, true); document.removeEventListener('mousedown', click, true); document.removeEventListener('click', click, true); highlighted?.removeAttribute('data-rpa-picker-hover'); style.remove(); panel.remove() }
+    // DOM event handlers run after the Promise executor has returned. Their
+    // exceptions must reject the pending pick, otherwise its browser gate
+    // remains held even though the picker panel has disappeared.
+    const finish = (read: () => PickedElement): void => {
+      try { resolve(read()) }
+      catch (error) { reject(error) }
+      finally { cleanup() }
+    }
     const click = (event: Event): void => {
       const raw = event.target as Element | null
       if (raw === null || panel.contains(raw)) return
@@ -2138,15 +2475,18 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       const target = targetForMode(raw)
       event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation()
       selected = target
+      containerChildren.length = 0
       selectedOptionValue = raw.tagName.toLowerCase() === 'option' ? (raw as HTMLOptionElement).value : undefined
       span.textContent = '已选中页面元素，请确认或重新选择'
       hoverInfo.textContent = compactLabel(target)
       status.textContent = '请点击“确认拾取”完成选择'
-      const overlay = dropdownOverlay(target)
+      const overlay = pickMode === 'container' ? null : dropdownOverlay(target)
       const optionRoot = overlay === null ? null : target.closest('option,[role="option"],[role="menuitem"],[role="treeitem"],[data-select-option]')
       const row = target.closest('[data-rpa-picker-list-row="true"]')
       const scope = pickerScope(target)
-      selectedCopySelector = pickMode === 'list-container'
+      selectedCopySelector = pickMode === 'container'
+        ? `container:${structuralSelector(target)}`
+        : pickMode === 'list-container'
         ? listContainerSelector(target)
         : pickMode === 'list-row' && scope !== null
         ? rowRule(target, scope).selector
@@ -2156,6 +2496,11 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       code.textContent = selectedCopySelector
       copy.disabled = false
       confirm.disabled = false
+      showContainerSelection()
+      if (pickMode === 'text' && !((target as HTMLElement).innerText || target.textContent || '').trim()) {
+        copy.disabled = true; confirm.disabled = true
+        status.textContent = '此元素没有文本，请选择含文字的元素，或改用容器定位'
+      }
     }
     copy.disabled = true
     confirm.disabled = true
@@ -2179,52 +2524,55 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       event.preventDefault(); event.stopPropagation()
       if (selected === undefined) return
       const element = selected
-      const overlay = dropdownOverlay(element)
-      const optionRoot = overlay === null ? null : element.closest('option,[role="option"],[role="menuitem"],[role="treeitem"],[data-select-option]')
-      const isOption = optionRoot !== null || (overlay !== null && (element.tagName.toLowerCase() === 'option' || element.hasAttribute('aria-selected') || element.hasAttribute('data-value')))
-      const option = isOption ? (optionRoot ?? element) : null
-      let trigger: Element | null = null
-      if (option !== null && overlay !== null) {
-        if (overlay.id !== '') trigger = document.querySelector(`[aria-controls="${CSS.escape(overlay.id)}"]`)
-        if (trigger === null) {
-          const expanded = Array.from(document.querySelectorAll('[role="combobox"][aria-expanded="true"],[aria-expanded="true"][aria-haspopup="listbox"],[aria-expanded="true"][aria-haspopup="tree"]'))
-            .filter(item => !overlay.contains(item))
-          trigger = expanded.length === 1 ? expanded[0] : null
+      finish(() => {
+        const overlay = pickMode === 'container' ? null : dropdownOverlay(element)
+        const optionRoot = overlay === null ? null : element.closest('option,[role="option"],[role="menuitem"],[role="treeitem"],[data-select-option]')
+        const isOption = optionRoot !== null || (overlay !== null && (element.tagName.toLowerCase() === 'option' || element.hasAttribute('aria-selected') || element.hasAttribute('data-value')))
+        const option = isOption ? (optionRoot ?? element) : null
+        let trigger: Element | null = null
+        if (option !== null && overlay !== null) {
+          if (overlay.id !== '') trigger = document.querySelector(`[aria-controls="${CSS.escape(overlay.id)}"]`)
+          if (trigger === null) {
+            const expanded = Array.from(document.querySelectorAll('[role="combobox"][aria-expanded="true"],[aria-expanded="true"][aria-haspopup="listbox"],[aria-expanded="true"][aria-haspopup="tree"]'))
+              .filter(item => !overlay.contains(item))
+            trigger = expanded.length === 1 ? expanded[0] : null
+          }
         }
-      }
-      const picked = option ?? element
-      const pickedScope = pickerScope(picked)
-      const pickedRowRule = pickMode === 'list-row' && pickedScope !== null ? rowRule(picked, pickedScope) : undefined
-      const pickedRow = picked.closest('[data-rpa-picker-list-row="true"]')
-      const pickedElementRule = pickMode === 'row-element' && pickedRow !== null ? rowElementRule(picked, pickedRow) : undefined
-      cleanup()
-      resolve({
-        tagName: picked.tagName.toLowerCase(),
-        text: (picked as HTMLElement).innerText.trim().slice(0, 200),
-        id: picked.id || '',
-        className: typeof picked.className === 'string' ? picked.className : '',
-        ariaLabel: picked.getAttribute('aria-label') || '',
-        role: picked.getAttribute('role') || '',
-        placeholder: picked.getAttribute('placeholder') || '',
-        selector: pickMode === 'list-container'
-          ? listContainerSelector(picked)
-          : pickedRowRule !== undefined
-          ? pickedRowRule.selector
-          : pickedElementRule !== undefined
-            ? pickedElementRule.selector
-            : fingerprint(picked),
-        url: location.href,
-        title: document.title,
-        optionValue: selectedOptionValue,
-        triggerSelector: trigger ? fingerprint(trigger) : undefined,
-        optionSelector: option !== null && trigger !== null ? fingerprint(option) : undefined,
-        rowSelectorMode: pickedRowRule?.mode,
-        rowSelectorValue: pickedRowRule?.value,
-        relativeSelectorMode: pickedElementRule?.mode,
-        relativeSelectorValue: pickedElementRule?.value,
+        const picked = option ?? element
+        const pickedScope = pickerScope(picked)
+        const pickedRowRule = pickMode === 'list-row' && pickedScope !== null ? rowRule(picked, pickedScope) : undefined
+        const pickedRow = picked.closest('[data-rpa-picker-list-row="true"]')
+        const pickedElementRule = pickMode === 'row-element' && pickedRow !== null ? rowElementRule(picked, pickedRow) : undefined
+        return {
+          tagName: picked.tagName.toLowerCase(),
+          text: ((picked as HTMLElement).innerText ?? picked.textContent ?? '').trim().slice(0, 200),
+          id: picked.id || '',
+          className: typeof picked.className === 'string' ? picked.className : '',
+          ariaLabel: picked.getAttribute('aria-label') || '',
+          role: picked.getAttribute('role') || '',
+          placeholder: picked.getAttribute('placeholder') || '',
+          selector: pickMode === 'container'
+            ? `container:${structuralSelector(picked)}`
+            : pickMode === 'list-container'
+            ? listContainerSelector(picked)
+            : pickedRowRule !== undefined
+            ? pickedRowRule.selector
+            : pickedElementRule !== undefined
+              ? pickedElementRule.selector
+              : fingerprint(picked),
+          url: location.href,
+          title: document.title,
+          optionValue: selectedOptionValue,
+          triggerSelector: trigger ? fingerprint(trigger) : undefined,
+          optionSelector: option !== null && trigger !== null ? fingerprint(option) : undefined,
+          rowSelectorMode: pickedRowRule?.mode,
+          rowSelectorValue: pickedRowRule?.value,
+          relativeSelectorMode: pickedElementRule?.mode,
+          relativeSelectorValue: pickedElementRule?.value,
+        }
       })
     }, { once: true })
-    cancel.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); cleanup(); resolve({ tagName: '', text: '', id: '', className: '', ariaLabel: '', role: '', placeholder: '', selector: '', url: location.href, title: document.title }) }, { once: true })
+    cancel.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); finish(() => ({ tagName: '', text: '', id: '', className: '', ariaLabel: '', role: '', placeholder: '', selector: '', url: location.href, title: document.title })) }, { once: true })
     document.addEventListener('mouseover', over, true); document.addEventListener('mouseout', out, true); document.addEventListener('pointerdown', click, true); document.addEventListener('mousedown', click, true); document.addEventListener('click', click, true)
     }), { pickMode: mode, validationMessage })
     if (picked.selector === '') return picked

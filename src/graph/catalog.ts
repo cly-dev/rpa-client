@@ -262,9 +262,9 @@ export function defaultConfig(type: NodeType): NodeConfig {
     case 'type':
       return { type: 'type', selector: '', text: literalBinding(''), path: '' }
     case 'extract':
-      return { type: 'extract', selector: '', outputName: 'text', mode: 'text', rowSelector: '', fields: [], transform: undefined, ai: undefined }
+      return { type: 'extract', locatorMode: 'container', selector: '', outputName: 'text', mode: 'text', rowSelector: '', fields: [], transform: undefined, ai: undefined }
     case 'wait':
-      return { type: 'wait', mode: 'visible', ms: 10000, selector: '' }
+      return { type: 'wait', locatorMode: 'container', mode: 'visible', ms: 10000, selector: '' }
     case 'agent':
       return { type: 'agent', systemPrompt: DEFAULT_AGENT_PROMPT, task: '请根据提示中引用的变量完成任务。', outputs: [{ name: 'result', valueType: 'string', description: '任务处理结果' }], dryAction: 'note' }
     case 'condition':

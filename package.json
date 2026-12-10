@@ -1,6 +1,6 @@
 {
   "name": "cs-rpa-studio",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "private": true,
   "description": "Local Dify-style RPA studio for generic browser and agent workflows",
   "type": "module",
@@ -9,10 +9,10 @@
     "node": ">=22.19"
   },
   "scripts": {
-    "dev": "electron-vite dev --mode development",
-    "dev:local": "electron-vite dev --mode development",
-    "dev:test": "electron-vite dev --mode test",
-    "dev:production": "electron-vite dev --mode production",
+    "dev": "electron-vite dev --watch --mode development",
+    "dev:local": "electron-vite dev --watch --mode development",
+    "dev:test": "electron-vite dev --watch --mode test",
+    "dev:production": "electron-vite dev --watch --mode production",
     "build": "electron-vite build --mode development",
     "build:local": "electron-vite build --mode development",
     "build:test": "electron-vite build --mode test",

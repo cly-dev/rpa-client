@@ -59,6 +59,12 @@ export function createLazyBrowserDriver<T extends BrowserSession>(
         if (method === undefined) throw new Error('当前驱动不支持接口请求')
         return Reflect.apply(method, source, signal ? [{ ...(args[0] as object), signal }] : args)
       }
+      if (property === 'waitForCondition') return (ms: number, selector: string, state: 'visible' | 'hidden') => {
+        return pageDriver().then(source => {
+          if (source.waitForCondition === undefined) throw new Error('当前浏览器驱动不支持等待节点定位')
+          return source.waitForCondition(ms, selector, state)
+        })
+      }
       if (property === 'waitFor') return (ms: number, selector?: string, state?: 'visible' | 'hidden') => {
         if (session === undefined && !selector?.trim()) return new Promise<void>(resolve => { setTimeout(resolve, Math.max(0, ms)) })
         return pageDriver().then(source => source.waitFor(ms, selector ?? '', state))

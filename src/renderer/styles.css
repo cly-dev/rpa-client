@@ -609,6 +609,7 @@ textarea { resize: vertical; }
 .browser-mode-picker { display: flex; flex-direction: column; gap: 8px; }
 .browser-mode-picker-title { color: #344054; font-size: 11px; }
 .node-run-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.node-run-dialog [aria-label="节点运行方式"] > label:last-child { grid-column: 1 / -1; }
 .node-run-modes label { display: flex; gap: 9px; padding: 12px; border: 1px solid #e3e7ee; border-radius: 9px; cursor: pointer; }
 .node-run-modes label.is-selected { border-color: #8f84ed; background: #f8f7ff; }
 .node-run-modes input { align-self: flex-start; margin: 2px 0 0; accent-color: #6956d9; }

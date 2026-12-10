@@ -117,6 +117,8 @@ export interface BrowserDriver {
   recognizeImage?(images: readonly VisionImageInput[], instruction: string, cases: readonly { id: string; name: string; prompt: string }[], llm: WorkflowLlmConfig, comparisonPrompt?: string): Promise<VisionRecognitionDecision>
   operateListRows?(request: ListRowOperationRequest): Promise<ListRowOperationResult>
   waitFor(ms: number, selector: string, state?: 'visible' | 'hidden'): Promise<void>
+  /** Strict replay for standalone wait nodes; page-action steps keep waitFor. */
+  waitForCondition?(ms: number, selector: string, state: 'visible' | 'hidden'): Promise<void>
   waitForLoading?(selector: string, timeoutMs?: number): Promise<boolean>
   waitForUrl?(pattern: string, timeoutMs: number): Promise<void>
   elementState?(selector: string): Promise<{ exists: boolean; visible: boolean; text: string }>
@@ -1115,7 +1117,8 @@ async function liveStep(
       if (mode === 'duration') await driver.waitFor(config.ms, '')
       else {
         const target = requireText(selector, '等待元素选择器')
-        await driver.waitFor(config.ms, target, mode)
+        if (driver.waitForCondition !== undefined) await driver.waitForCondition(config.ms, target, mode)
+        else await driver.waitFor(config.ms, target, mode)
       }
       const elapsed = Date.now() - startedAt
       if (mode === 'duration') return { message: `已等待 ${config.ms}ms` }

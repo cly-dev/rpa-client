@@ -92,4 +92,18 @@ describe('lazy browser driver', () => {
     expect(uploadFileFromUrl).toHaveBeenCalledWith('#image-file', 'https://example.com/image.png')
     expect(result).toEqual({ fileName: 'image.png', mimeType: 'image/png', size: 128 })
   })
+  it('forwards standalone wait conditions separately from page-action waits', async () => {
+    const waitForCondition = vi.fn(async () => undefined)
+    const waitFor = vi.fn(async () => undefined)
+    const page = { ...fakeDriver([]), waitFor, waitForCondition }
+    const openSession = vi.fn(async () => ({ driver: page }))
+    const { driver } = createLazyBrowserDriver(fakeDriver([]), openSession)
+    await driver.waitForCondition!(900, '#wanted', 'hidden')
+    expect(openSession).toHaveBeenCalledOnce()
+    expect(waitForCondition).toHaveBeenCalledWith(900, '#wanted', 'hidden')
+    expect(waitFor).not.toHaveBeenCalled()
+    await driver.waitFor(500, '#ready')
+    expect(waitFor).toHaveBeenCalledWith(500, '#ready', undefined)
+    expect(waitForCondition).toHaveBeenCalledOnce()
+  })
 })

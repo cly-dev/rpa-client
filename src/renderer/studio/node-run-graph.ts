@@ -1,6 +1,24 @@
 import { createEdge, createNode } from '@graph/mutate.ts'
 import type { NodeType, WorkflowEdge, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 
+export type NodeRunMode = 'flow' | 'direct' | 'forward'
+
+/** Execute the selected node and its reachable successors without changing the canvas. */
+export function forwardNodeRunGraph(graph: WorkflowGraph, targetId: string): WorkflowGraph {
+  if (!graph.nodes.some(node => node.id === targetId)) throw new Error('当前节点已不存在，请重新选择运行节点')
+  const reachable = new Set<string>()
+  const pending = [targetId]
+  const outgoing = new Map<string, string[]>()
+  for (const edge of graph.edges) outgoing.set(edge.sourceNodeId, [...(outgoing.get(edge.sourceNodeId) ?? []), edge.targetNodeId])
+  while (pending.length) {
+    const id = pending.pop()!
+    if (reachable.has(id)) continue
+    reachable.add(id)
+    pending.push(...(outgoing.get(id) ?? []))
+  }
+  return { ...graph, entryNodeId: targetId, nodes: graph.nodes.filter(node => reachable.has(node.id)), edges: graph.edges.filter(edge => reachable.has(edge.sourceNodeId) && reachable.has(edge.targetNodeId)) }
+}
+
 /** Prefer isolated execution so an empty child start can reuse the current page. */
 export function initialNodeRunMode(type: NodeType): 'flow' | 'direct' {
   return type === 'call-subflow' ? 'direct' : 'flow'

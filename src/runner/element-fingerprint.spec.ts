@@ -42,11 +42,15 @@ describe('element fingerprint deterministic selection', () => {
     expect(isStableClassName('css-a1b2c3')).toBe(false)
     expect(isStableClassName('Button_primary__x7K2p')).toBe(false)
     expect(isStableClassName('_button_a1b2c3_1')).toBe(false)
+    expect(isStableClassName('view-RT1010311781')).toBe(false)
   })
 
-  it('keeps stable business IDs and rejects framework-generated IDs', () => {
+  it('keeps semantic IDs and rejects generated IDs and document numbers', () => {
     expect(isStableElementId('order-status-select')).toBe(true)
     expect(isStableElementId('submitButton')).toBe(true)
+    expect(isStableElementId('returnItemForm_RT1010311781')).toBe(false)
+    expect(isStableElementId('RT1010311781')).toBe(false)
+    expect(isStableElementId('orderForm_SO10000397917')).toBe(false)
     expect(isStableElementId('rc_select_12')).toBe(false)
     expect(isStableElementId('arco-tree-select-popup-1')).toBe(false)
     expect(isStableElementId(':r3:')).toBe(false)

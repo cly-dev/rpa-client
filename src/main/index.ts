@@ -8,12 +8,13 @@ import { RPA_SERVICE_URL, ServiceAuthExpiredError, loadServiceLlmConfigs, withSe
 import { approvalReviewResult, approvalReviewFromPrompt, readReviewResult } from '../graph/approval-review.ts'
 import type { ApprovalDecision, ApprovalPrompt, JsonValue, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import { runBrowser, type BrowserRunOptions } from '@runner/browser-run.ts'
-import { usablePageUrl, workflowNeedsExistingPage } from '@runner/page-requirement.ts'
+import { workflowNeedsExistingPage } from '@runner/page-requirement.ts'
 import type { RunState } from '@runner/walk.ts'
 import { createHttpOnlyDriver, openPlaywrightSession, type PlaywrightSession } from '@runner/playwright-driver.ts'
 import { runWorkflowCode } from '@runner/code-runtime.ts'
 import { BrowserOperationGate } from './browser-operation.ts'
 import { createLazyBrowserDriver } from './lazy-browser-driver.ts'
+import { shouldReuseBrowser } from './browser-reuse.ts'
 import { failedAtPageAction } from './page-action-debug.ts'
 import type { RecordedPageEvent } from '@runner/recording.ts'
 import { mergePickerRunState, pendingPickerSteps } from './picker-progress.ts'
@@ -217,7 +218,7 @@ app.whenReady().then(() => {
     try {
     pickerProgress = undefined
     const payload = typeof raw === 'object' && raw !== null && 'graph' in raw
-      ? raw as { graph: unknown; runId?: unknown; executionId?: unknown; inputs?: unknown; variables?: unknown; outputs?: unknown; headless?: unknown; subflows?: unknown; reuseCurrentPage?: unknown; stopAfterNodeId?: unknown; openDebugBrowserOnPageActionFailure?: unknown; resumeApproval?: unknown }
+      ? raw as { graph: unknown; runId?: unknown; executionId?: unknown; inputs?: unknown; variables?: unknown; outputs?: unknown; headless?: unknown; subflows?: unknown; reuseCurrentPage?: unknown; requireCurrentPage?: unknown; stopAfterNodeId?: unknown; openDebugBrowserOnPageActionFailure?: unknown; resumeApproval?: unknown }
       : { graph: raw }
     const runId = typeof payload.runId === 'string' && payload.runId.trim() !== '' ? payload.runId : undefined
     if (runId !== undefined) {
@@ -245,6 +246,7 @@ app.whenReady().then(() => {
     const headless = payload.headless === true
     // Execution Center runs must never inherit a browser or picker session,
     // even when validation fails before the workflow reaches a page node.
+    if (headless && payload.requireCurrentPage === true) throw new Error('从当前节点执行到结束需要复用当前浏览器，不能使用无头运行')
     if (headless) await closeCurrentSession()
     const { configs: serviceLlms, token: serviceToken } = await loadMainServiceLlms(event)
     const graph = withServiceLlms(admit(payload.graph), serviceLlms, serviceToken)
@@ -271,7 +273,7 @@ app.whenReady().then(() => {
     const entry = graph.nodes.find(node => node.id === graph.entryNodeId)
     const entryHasUrl = entry?.config.type === 'start' && entry.config.url.trim() !== ''
     const stopAtEmptyStart = !entryHasUrl && entry?.config.type === 'start' && payload.stopAfterNodeId === entry.id
-    const reuseCurrentPage = !entryHasUrl && !headless && payload.reuseCurrentPage === true && session !== undefined && usablePageUrl(currentUrl)
+    const reuseCurrentPage = shouldReuseBrowser({ required: payload.requireCurrentPage === true, requested: payload.reuseCurrentPage === true, headless, entryHasUrl, sessionAvailable: session !== undefined, currentUrl })
     if (!resumeApproval && needsExistingPage && !reuseCurrentPage && !stopAtEmptyStart) {
       throw new Error('当前节点没有可用页面。请先运行父流程打开目标页面，或在子流程开始节点填写初始 URL。')
     }
@@ -425,7 +427,7 @@ app.whenReady().then(() => {
     pickerProgress = undefined
     const payload = typeof url === 'object' && url !== null ? url as { url?: unknown; mode?: unknown; scopeSelector?: unknown; rowSelectorMode?: unknown; rowSelector?: unknown; rowOffset?: unknown } : { url }
     const targetUrl = typeof payload.url === 'string' ? payload.url : undefined
-    const mode = payload.mode === 'list' || payload.mode === 'list-container' || payload.mode === 'list-row' || payload.mode === 'row-element' ? payload.mode : 'element'
+    const mode = payload.mode === 'container' || payload.mode === 'text' || payload.mode === 'list' || payload.mode === 'list-container' || payload.mode === 'list-row' || payload.mode === 'row-element' ? payload.mode : 'element'
     const pickOptions = {
       scopeSelector: typeof payload.scopeSelector === 'string' ? payload.scopeSelector : undefined,
       rowSelectorMode: payload.rowSelectorMode === 'class-contains' ? 'class-contains' as const : 'css' as const,
@@ -436,17 +438,16 @@ app.whenReady().then(() => {
     if (session === undefined) session = await openPlaywrightSession({ packaged: app.isPackaged })
     const picker = session
     try {
-      const picked = await picker.pickElement(targetUrl, mode, pickOptions)
-      return picked
+      return await picker.pickElement(targetUrl, mode, pickOptions)
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       if (!/closed|Target page|browser has been closed/i.test(detail)) throw error
       clearPageEnvironmentListener()
       await picker.close().catch(() => undefined)
-      session = await openPlaywrightSession({ packaged: app.isPackaged })
-      const recovered = session
-      const picked = await recovered.pickElement(targetUrl, mode, pickOptions)
-      return picked
+      if (session === picker) session = undefined
+      // Closing the picker browser cancels this request. Reopening it here
+      // would silently start another pick and keep the operation gate held.
+      throw error
     }
     } finally { release() }
   })
@@ -460,7 +461,7 @@ app.whenReady().then(() => {
     const subflows = Array.isArray(payload.subflows) && serviceLlms !== undefined
       ? payload.subflows.map(flow => withServiceLlms(admit(flow), serviceLlms.configs, serviceLlms.token)) : []
     const targetUrl = typeof payload.url === 'string' ? payload.url : undefined
-    const mode = payload.mode === 'list' || payload.mode === 'list-container' || payload.mode === 'list-row' || payload.mode === 'row-element' ? payload.mode : 'element'
+    const mode = payload.mode === 'container' || payload.mode === 'text' || payload.mode === 'list' || payload.mode === 'list-container' || payload.mode === 'list-row' || payload.mode === 'row-element' ? payload.mode : 'element'
     const pickOptions = {
       scopeSelector: typeof payload.scopeSelector === 'string' ? payload.scopeSelector : undefined,
       rowSelectorMode: payload.rowSelectorMode === 'class-contains' ? 'class-contains' as const : 'css' as const,

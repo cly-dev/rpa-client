@@ -201,6 +201,8 @@ export interface TypeConfig {
 
 export interface ExtractConfig {
   readonly type: 'extract'
+  /** Next pick preference; absent on legacy nodes. The saved selector retains its semantics. */
+  readonly locatorMode?: 'container' | 'text'
   readonly selector: string | ElementLocator
   readonly outputName: string
   readonly outputMode?: OutputVariableMode
@@ -228,6 +230,7 @@ export interface GenerateTextConfig { readonly enabled: boolean; readonly prompt
 
 export interface WaitConfig {
   readonly type: 'wait'
+  readonly locatorMode?: 'container' | 'text'
   /** Omitted in legacy workflows: selector means visible, otherwise duration. */
   readonly mode?: 'duration' | 'visible' | 'hidden'
   readonly ms: number

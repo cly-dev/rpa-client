@@ -53,7 +53,7 @@ import { VariablesPanel } from './VariablesPanel.tsx'
 import { BrowserModePicker } from './BrowserModePicker.tsx'
 import { ContextPanel } from './ContextPanel.tsx'
 import { WorkbenchHome, type WorkflowListViewState } from './WorkbenchHome.tsx'
-import { flowNodeRunGraph, initialNodeRunMode, isolatedNodeRunGraph, prefixToNode } from './node-run-graph.ts'
+import { flowNodeRunGraph, forwardNodeRunGraph, initialNodeRunMode, isolatedNodeRunGraph, prefixToNode, type NodeRunMode } from './node-run-graph.ts'
 import { parseInjections, referencedInjections, type InjectionRow, type InjectionType } from './node-run-injection.ts'
 import { createWorkflow, getWorkflow, getWorkflowRevision, loadServiceLlmConfigs, loadSubflowBundle, publishWorkflow, RPA_SERVICE_URL, updateWorkflow, type WorkflowListItem } from '../workflow-api.ts'
 import { downloadJson, importWorkflowJson, safeJsonFilename } from './json-transfer.ts'
@@ -217,7 +217,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   const [runtimeInputValues, setRuntimeInputValues] = useState<Record<string, string>>({})
   const [runtimeInputError, setRuntimeInputError] = useState<string>()
   const [runHeadless, setRunHeadless] = useState(false)
-  const [nodeRunDialog, setNodeRunDialog] = useState<{ nodeId: string; mode: 'flow' | 'direct' }>()
+  const [nodeRunDialog, setNodeRunDialog] = useState<{ nodeId: string; mode: NodeRunMode }>()
   const [nodeRunRows, setNodeRunRows] = useState<InjectionRow[]>([])
   const [nodeRunError, setNodeRunError] = useState<string>()
   const [editorApproval, setEditorApproval] = useState<ApprovalPrompt>()
@@ -810,26 +810,26 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     setNodeRunDialog({ nodeId: id, mode: initialNodeRunMode(node.type) })
   }
 
-  async function executeNodeRun(id: string, mode: 'flow' | 'direct', inputs: Readonly<Record<string, JsonValue>>, variables: Readonly<Record<string, JsonValue>>, outputs: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>): Promise<void> {
+  async function executeNodeRun(id: string, mode: NodeRunMode, inputs: Readonly<Record<string, JsonValue>>, variables: Readonly<Record<string, JsonValue>>, outputs: Readonly<Record<string, Readonly<Record<string, JsonValue>>>>): Promise<void> {
     const node = graph.nodes.find(item => item.id === id)
     const studio = window.studio
     if (node === undefined || workflowBusy || studio?.runWorkflow === undefined) return
     const token = ++runToken.current
     const runId = crypto.randomUUID()
     activeEditorRunId.current = runId
-    setRun(undefined)
+    if (mode !== 'forward') setRun(undefined)
     setRunning(true)
-    setNotice(mode === 'flow' ? `正在按流程运行至「${node.name}」` : `正在单独运行「${node.name}」`)
+    setNotice(mode === 'forward' ? `正在从「${node.name}」执行到结束，复用当前浏览器` : mode === 'flow' ? `正在按流程运行至「${node.name}」` : `正在单独运行「${node.name}」`)
     let stop: (() => void) | undefined
     try {
-      const runnable = mode === 'flow' ? flowNodeRunGraph(graph, id) : isolatedNodeRunGraph(graph, id)
+      const runnable = mode === 'forward' ? forwardNodeRunGraph(graph, id) : mode === 'flow' ? flowNodeRunGraph(graph, id) : isolatedNodeRunGraph(graph, id)
       const subflows = await loadSubflowBundle(RPA_SERVICE_URL, runnable)
       if (token !== runToken.current) return
       stop = studio.onRunUpdate(({ runId: updateRunId, state }) => { if (token === runToken.current && updateRunId === runId) setRun(state) })
-      const state = await studio.runWorkflow(runnable, { runId, inputs, variables, outputs, subflows, headless: runHeadless, reuseCurrentPage: !runHeadless, stopAfterNodeId: node.type === 'call-subflow' ? undefined : id })
+      const state = await studio.runWorkflow(runnable, { runId, inputs, variables, outputs, subflows, headless: mode === 'forward' ? false : runHeadless, reuseCurrentPage: mode === 'forward' || !runHeadless, requireCurrentPage: mode === 'forward', stopAfterNodeId: mode === 'forward' || node.type === 'call-subflow' ? undefined : id })
       if (token === runToken.current) {
         setRun(state)
-        setNotice(state.status !== 'succeeded' ? `「${node.name}」运行失败` : state.nodes[id] === 'succeeded' ? `「${node.name}」运行完成` : `流程已结束，但条件分支未进入「${node.name}」`)
+        setNotice(mode === 'forward' ? state.status === 'succeeded' ? `从「${node.name}」到结束运行完成` : `从「${node.name}」开始的运行未完成，请查看日志` : state.status !== 'succeeded' ? `「${node.name}」运行失败` : state.nodes[id] === 'succeeded' ? `「${node.name}」运行完成` : `流程已结束，但条件分支未进入「${node.name}」`)
       }
     } catch (error) {
       if (token === runToken.current) setNotice(error instanceof Error ? error.message : `「${node.name}」运行失败`)
@@ -844,7 +844,9 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     if (nodeRunDialog === undefined) return
     try {
       const inputs = parseRuntimeInputs(graph.context?.inputs ?? [], runtimeInputValues, nodeRunDialog.mode === 'flow')
-      const { variables, outputs } = nodeRunDialog.mode === 'direct' ? parseInjections(nodeRunRows) : { variables: {}, outputs: {} }
+      const injected = nodeRunDialog.mode !== 'flow' ? parseInjections(nodeRunRows) : { variables: {}, outputs: {} }
+      const variables = nodeRunDialog.mode === 'forward' ? { ...run?.variables, ...injected.variables } : injected.variables
+      const outputs = nodeRunDialog.mode === 'forward' ? { ...run?.outputs, ...Object.fromEntries(Object.entries(injected.outputs).map(([nodeId, values]) => [nodeId, { ...run?.outputs[nodeId], ...values }])) } : injected.outputs
       const { nodeId, mode } = nodeRunDialog
       setNodeRunError(undefined)
       setNodeRunDialog(undefined)
@@ -1043,7 +1045,8 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     const pickerRunId = `picker:${crypto.randomUUID()}`
     const stopRunUpdates = window.studio.onRunUpdate(({ runId, state }) => {
       if (runId !== pickerRunId) return
-      setRun(state)
+      // Completing the preparation graph is not the end of the pick itself.
+      setRun(state.status === 'succeeded' ? { ...state, status: 'running' } : state)
       if (state.logs.at(-1)?.message.includes('已进入元素拾取模式') === true) setNotice('已打开元素拾取器，请在 Chromium 页面中点击元素')
     })
     setRun({
@@ -1087,7 +1090,9 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
           ? 'list-row'
           : field === 'listMatchField' || field === 'listMatchedAction' || field === 'listMatchedActionTrigger' || field === 'listDeleteSelector'
             ? 'row-element'
-            : 'element'
+            : field === 'selector' && (actionNode?.config.type === 'extract' || actionNode?.config.type === 'wait') && actionNode.config.locatorMode !== undefined
+              ? actionNode.config.locatorMode
+              : 'element'
       const pickOptions = listConfig === undefined ? undefined : {
         scopeSelector: listConfig.containerSelector,
         rowSelectorMode: listConfig.rowSelectorMode,
@@ -1097,6 +1102,12 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
       const picked = window.studio.prepareAndPickElement !== undefined
         ? await window.studio.prepareAndPickElement(prep, prep === undefined ? (stepUrl || startUrl) : undefined, pickMode, subflows, inputs, shouldPrepareInsideAction ? { workflowId: graph.workflowId, nodeId, stepIndex } : undefined, pickerRunId, pickOptions)
         : await window.studio.pickElement(prep === undefined ? (stepUrl || startUrl) : undefined, pickMode, pickOptions)
+      setRun(current => current === undefined ? current : {
+        ...current,
+        status: 'succeeded',
+        currentNodeId: undefined,
+        logs: [...current.logs, { at: Date.now(), nodeId: '__rpa_picker__', nodeName: '元素拾取', message: picked.selector === '' ? '已取消元素拾取' : '元素拾取已完成' }],
+      })
       if (picked.selector === '') { setNotice('已取消元素拾取'); return }
       const node = graph.nodes.find(item => item.id === nodeId)
       if (node === undefined) return
@@ -1121,7 +1132,8 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
       else if (field === 'selector' && (config.type === 'file-download' || config.type === 'type' || config.type === 'extract' || config.type === 'wait')) setGraph(current => patchNode(current, nodeId, { config: { ...config, selector: value } }))
       else if (config.type === 'page-action' && stepIndex !== undefined) {
         setGraph(current => patchNode(current, nodeId, { config: { ...config, steps: config.steps.flatMap((step, index) => {
-          if (index !== stepIndex || !('selector' in step)) return [step]
+          // New wait steps omit their optional selector until the first pick.
+          if (index !== stepIndex || step.type === 'open') return [step]
           if (step.type === 'upload' && field === 'triggerSelector') return [{ ...step, triggerSelector: value }]
           if (step.type === 'click' && field === 'loadingSelector') return [{ ...step, loadingSelector: value }]
           if (step.type === 'click' && picked.triggerSelector !== undefined && picked.optionSelector !== undefined) {
@@ -1338,10 +1350,23 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
             <div className="node-run-modes" role="radiogroup" aria-label="节点运行方式">
               <label className={nodeRunDialog.mode === 'flow' ? 'is-selected' : ''}><input type="radio" name="node-run-mode" checked={nodeRunDialog.mode === 'flow'} onChange={() => { setNodeRunDialog({ ...nodeRunDialog, mode: 'flow' }); setNodeRunError(undefined) }} /><span><strong>按照流程运行</strong><small>{graph.nodes.find(node => node.id === nodeRunDialog.nodeId)?.type === 'call-subflow' ? '从父流程开始节点执行；若父流程配置了 URL，会先跳转到该页面。' : '从开始节点出发，按实际条件分支运行，到该节点后停止。'}</small></span></label>
               <label className={nodeRunDialog.mode === 'direct' ? 'is-selected' : ''}><input type="radio" name="node-run-mode" checked={nodeRunDialog.mode === 'direct'} onChange={() => { setNodeRunDialog({ ...nodeRunDialog, mode: 'direct' }); setNodeRunError(undefined) }} /><span><strong>注入变量，只执行该节点</strong><small>{graph.nodes.find(node => node.id === nodeRunDialog.nodeId)?.type === 'call-subflow' ? '只执行子流程；子流程开始 URL 留空时沿用当前浏览器页面。' : '跳过前置节点；可填写流程输入、变量和上游节点输出。'}</small></span></label>
+              <label className={nodeRunDialog.mode === 'forward' ? 'is-selected' : ''}><input type="radio" name="node-run-mode" checked={nodeRunDialog.mode === 'forward'} onChange={() => {
+                setNodeRunDialog({ ...nodeRunDialog, mode: 'forward' }); setNodeRunError(undefined)
+                const successors = forwardNodeRunGraph(graph, nodeRunDialog.nodeId)
+                setNodeRunRows(rows => {
+                  const found = new Set(rows.map(row => row.key))
+                  const additional = successors.nodes.flatMap(referencedInjections).filter(row => {
+                    if (row.source === 'output' && successors.nodes.some(node => node.id === row.nodeId)) return false
+                    if (found.has(row.key)) return false
+                    found.add(row.key); return true
+                  })
+                  return [...rows, ...additional]
+                })
+              }} /><span><strong>从当前节点执行到结束</strong><small>跳过前置步骤，复用当前浏览器；按后续实际分支继续运行。</small></span></label>
             </div>
-            <BrowserModePicker name="node-run-browser-mode" headless={runHeadless} onChange={setRunHeadless} />
+            {nodeRunDialog.mode === 'forward' ? <p className="properties-hint">直接沿用工作室当前打开的浏览器窗口和页面状态；后续节点若配置了打开页面，仍会在该窗口中执行跳转。没有可用窗口时会提示先打开页面。</p> : <BrowserModePicker name="node-run-browser-mode" headless={runHeadless} onChange={setRunHeadless} />}
             {(graph.context?.inputs ?? []).length > 0 ? <div className="node-run-section"><h3>流程输入</h3>{(graph.context?.inputs ?? []).map(input => <label className="execution-input-field" key={input.name}><span>{input.description || input.name}{input.required && nodeRunDialog.mode === 'flow' ? <em>必填</em> : null}</span>{input.type === 'boolean' ? <select value={runtimeInputValues[input.name] ?? ''} onChange={event => { updateRuntimeInput(input.name, event.target.value) }}><option value="">请选择</option><option value="true">是</option><option value="false">否</option></select> : input.type === 'object' || input.type === 'array' ? <textarea rows={3} value={runtimeInputValues[input.name] ?? ''} onChange={event => { updateRuntimeInput(input.name, event.target.value) }} placeholder={input.type === 'object' ? '{"key":"value"}' : '["value"]'} /> : <input type={input.secret ? 'password' : input.type === 'number' ? 'number' : 'text'} value={runtimeInputValues[input.name] ?? ''} onChange={event => { updateRuntimeInput(input.name, event.target.value) }} onBlur={event => { if (input.type === 'number' && event.currentTarget.value.trim() === '') updateRuntimeInput(input.name, '1') }} placeholder={`请输入${input.type === 'number' ? '数字' : '内容'}`} />}</label>)}</div> : null}
-            {nodeRunDialog.mode === 'direct' ? <div className="node-run-section"><div className="node-run-section-title"><h3>注入数据</h3><button type="button" onClick={() => { setNodeRunRows(rows => [...rows, { key: `custom:${crypto.randomUUID()}`, name: '', type: 'string', value: '' }]) }}>＋ 添加变量</button></div><p>自动列出当前节点引用的变量和上游输出；留空则不注入。</p>{nodeRunRows.map(row => <div className="node-run-row" key={row.key}><label className="execution-input-field"><span>{row.source === 'output' ? '上游输出' : '变量名'}</span><input aria-label={row.source === 'output' ? '上游输出' : '变量名'} value={row.source === 'output' ? `${graph.nodes.find(node => node.id === row.nodeId)?.name ?? row.nodeId}.${row.port}` : row.name} readOnly={row.source === 'output'} onChange={event => { setNodeRunRows(rows => rows.map(item => item.key === row.key ? { ...item, name: event.target.value } : item)) }} placeholder="例如 orderId" /></label><label className="execution-input-field"><span>类型</span><select value={row.type} onChange={event => { setNodeRunRows(rows => rows.map(item => item.key === row.key ? { ...item, type: event.target.value as InjectionType } : item)) }}><option value="string">文本</option><option value="number">数字</option><option value="boolean">布尔值</option><option value="json">JSON</option></select></label><label className="execution-input-field"><span>值</span>{row.type === 'boolean' ? <select value={row.value} onChange={event => { setNodeRunRows(rows => rows.map(item => item.key === row.key ? { ...item, value: event.target.value } : item)) }}><option value="">不注入</option><option value="true">true</option><option value="false">false</option></select> : <input value={row.value} onChange={event => { setNodeRunRows(rows => rows.map(item => item.key === row.key ? { ...item, value: event.target.value } : item)) }} placeholder={row.type === 'json' ? '{"key":"value"}' : '填写值'} />}</label><button type="button" className="node-run-remove" aria-label={`移除 ${row.name}`} onClick={() => { setNodeRunRows(rows => rows.filter(item => item.key !== row.key)) }}>×</button></div>)}{nodeRunRows.length === 0 ? <p className="execution-no-inputs">当前节点未直接引用变量；仍可手动添加。</p> : null}</div> : null}
+            {nodeRunDialog.mode !== 'flow' ? <div className="node-run-section"><div className="node-run-section-title"><h3>注入数据</h3><button type="button" onClick={() => { setNodeRunRows(rows => [...rows, { key: `custom:${crypto.randomUUID()}`, name: '', type: 'string', value: '' }]) }}>＋ 添加变量</button></div><p>{nodeRunDialog.mode === 'forward' ? '沿用本次画布上次调试的变量和产出；可补充当前节点及后续步骤所需的数据。留空则保留已有值。' : '自动列出当前节点引用的变量和上游输出；留空则不注入。'}</p>{nodeRunRows.map(row => <div className="node-run-row" key={row.key}><label className="execution-input-field"><span>{row.source === 'output' ? '上游输出' : '变量名'}</span><input aria-label={row.source === 'output' ? '上游输出' : '变量名'} value={row.source === 'output' ? `${graph.nodes.find(node => node.id === row.nodeId)?.name ?? row.nodeId}.${row.port}` : row.name} readOnly={row.source === 'output'} onChange={event => { setNodeRunRows(rows => rows.map(item => item.key === row.key ? { ...item, name: event.target.value } : item)) }} placeholder="例如 orderId" /></label><label className="execution-input-field"><span>类型</span><select value={row.type} onChange={event => { setNodeRunRows(rows => rows.map(item => item.key === row.key ? { ...item, type: event.target.value as InjectionType } : item)) }}><option value="string">文本</option><option value="number">数字</option><option value="boolean">布尔值</option><option value="json">JSON</option></select></label><label className="execution-input-field"><span>值</span>{row.type === 'boolean' ? <select value={row.value} onChange={event => { setNodeRunRows(rows => rows.map(item => item.key === row.key ? { ...item, value: event.target.value } : item)) }}><option value="">不注入</option><option value="true">true</option><option value="false">false</option></select> : <input value={row.value} onChange={event => { setNodeRunRows(rows => rows.map(item => item.key === row.key ? { ...item, value: event.target.value } : item)) }} placeholder={row.type === 'json' ? '{"key":"value"}' : '填写值'} />}</label><button type="button" className="node-run-remove" aria-label={`移除 ${row.name}`} onClick={() => { setNodeRunRows(rows => rows.filter(item => item.key !== row.key)) }}>×</button></div>)}{nodeRunRows.length === 0 ? <p className="execution-no-inputs">当前节点未直接引用变量；仍可手动添加。</p> : null}</div> : null}
             {nodeRunError ? <p className="execution-error" role="alert">{nodeRunError}</p> : null}
           </div>
           <footer><button type="button" onClick={() => { setNodeRunDialog(undefined); setNodeRunError(undefined) }}>取消</button><button type="button" className="workbench-primary" onClick={() => { void confirmNodeRun() }}>▶ 开始运行</button></footer>
