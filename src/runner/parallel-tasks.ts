@@ -75,7 +75,7 @@ export async function executeParallelTasks(
             emit(logs)
           },
           requestApproval: handlers.requestApproval === undefined ? undefined : prompt => handlers.requestApproval!({...prompt,executionId:context.runtime.executionId,workflowId:context.runtime.workflowId,nodeName:`${task.name} / ${prompt.nodeName}`}),
-        }, {executionId:context.runtime.executionId,outputs:structuredClone(snapshot.outputs),inputs:structuredClone(snapshot.inputs),variables:structuredClone(snapshot.variables),subflows:dependencies,allowExistingPage:true,blockingApprovals:true})
+        }, {executionId:context.runtime.executionId,outputs:structuredClone(snapshot.outputs),inputs:structuredClone(snapshot.inputs),variables:structuredClone(snapshot.variables),subflows:dependencies,signal:options.signal,allowExistingPage:true,blockingApprovals:true})
         if (state.status !== 'succeeded') throw new Error(`任务执行失败：${[...state.logs].reverse().find(log=>/失败|超时/.test(log.message))?.message ?? state.status}`)
         const written = new Set<string>()
         for(const source of expandSubflows(flow,dependencies).nodes){

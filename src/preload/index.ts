@@ -40,6 +40,7 @@ const studio = {
   },
   respondApproval: (id: string, decision: 'approved' | 'rejected', comment = '', reviewResult?: import('../graph/approval-review.ts').ApprovalReviewResult) => ipcRenderer.invoke('workflow:approval-respond', { id, decision, comment, reviewResult }) as Promise<{ ok: true }>,
   acknowledgeApprovalQueued: (id: string, error?: string) => ipcRenderer.invoke('workflow:approval-queued', { id, error }) as Promise<{ ok: boolean }>,
+  canRespondApproval: (id: string) => ipcRenderer.invoke('workflow:approval-active', id) as Promise<{ active: boolean }>,
   canRunContinuation: () => ipcRenderer.invoke('workflow:continuation-ready') as Promise<{ ready: boolean }>,
   onPageEnvironment: (callback: (environment: { url: string; title: string }) => void) => {
     const listen = (_event: unknown, environment: { url: string; title: string }): void => { callback(environment) }

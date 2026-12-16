@@ -30,7 +30,6 @@ import {
   duplicateNode,
   firstIssue,
   firstPublishIssue,
-  missingStartUrl,
   patchNode,
   removeEdges,
   removeNodes,
@@ -42,7 +41,7 @@ import type { ApprovalPrompt, JsonValue, NodeConfig, NodeType, ValueBinding, Wor
 import { NODE_CATALOG, PALETTE_TYPES } from '@graph/catalog.ts'
 import { normalizeNotificationNodes } from '@graph/notification-node.ts'
 import { runDry, type DryRunState } from '@runner/dry-run.ts'
-import { workflowNeedsBrowser } from '@runner/page-requirement.ts'
+import { workflowNeedsStartUrl } from '@runner/page-requirement.ts'
 import { FlowNode } from './FlowNode.tsx'
 import { layoutMeasurements, recordNodeMeasurements, toFlowNodes, type NodeSize } from './flow-nodes.ts'
 import { loopRegions } from './loop-regions.ts'
@@ -110,10 +109,6 @@ function parseRuntimeInputs(definitions: readonly WorkflowContextVariable[], val
     }
   }
   return result
-}
-
-function hasConfiguredStartUrl(graphs: readonly WorkflowGraph[]): boolean {
-  return graphs.some(item => item.nodes.some(node => node.config.type === 'start' && node.config.url.trim() !== ''))
 }
 
 function subflowCallsSignature(graph: WorkflowGraph, workflowId: string): string {
@@ -220,7 +215,8 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   const [nodeRunDialog, setNodeRunDialog] = useState<{ nodeId: string; mode: NodeRunMode }>()
   const [nodeRunRows, setNodeRunRows] = useState<InjectionRow[]>([])
   const [nodeRunError, setNodeRunError] = useState<string>()
-  const [editorApproval, setEditorApproval] = useState<ApprovalPrompt>()
+  const [editorApprovals, setEditorApprovals] = useState<readonly ApprovalPrompt[]>([])
+  const editorApproval = editorApprovals[0]
   const editorApprovalReview = useMemo(() => editorApproval ? approvalReviewFromPrompt(editorApproval) : undefined, [editorApproval])
   const [editorReview, setEditorReview] = useState<{ id: string; value?: ApprovalReviewResult }>()
   const [editorApprovalComment, setEditorApprovalComment] = useState('')
@@ -340,7 +336,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     ? undefined
     : [...run.logs].reverse().find(line => line.nodeId === run.currentNodeId)?.nodeName
       ?? graph.nodes.find(node => node.id === run.currentNodeId)?.name
-  const issues = useMemo(() => [...validateGraph(graph, editorSubflows), ...validatePublishConnections(graph)], [graph, editorSubflows])
+  const issues = useMemo(() => [...validateGraph(graph, editorSubflows), ...validatePublishConnections(graph, editorSubflows)], [graph, editorSubflows])
   const nodes = useMemo(() => toFlowNodes(graph, statuses, selectedId, deleteNode, nodeSizes.current, issues, editTask, run?.outputs).map(node=>({...node,selected:selectedNodeIds.includes(node.id)})), [graph, statuses, selectedId, selectedNodeIds, deleteNode, issues, nodeMeasurementRevision, editTask])
   const insertNodeOnEdge = useCallback((edgeId: string, type: NodeType) => {
     const edge = graph.edges.find(item => item.id === edgeId)
@@ -654,12 +650,21 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   useEffect(() => {
     if (view !== 'editor' || window.studio === undefined) return
     return window.studio.onApprovalRequest(prompt => {
-      if (isScheduledExecutionActive(prompt.executionId)) return
-      setEditorApproval(prompt)
-      setEditorApprovalComment('')
+      if (prompt.windowIteration?.persisted || isScheduledExecutionActive(prompt.executionId)) return
+      setEditorApprovals(current => current.some(approval => approval.id === prompt.id) ? current : [...current, prompt])
       setNotice('流程正在等待审批，请选择通过或拒绝')
     })
   }, [view])
+
+  useEffect(() => {
+    setEditorApprovalComment('')
+    if (!editorApproval?.timeoutAt) return
+    const remaining = Math.max(0, new Date(editorApproval.timeoutAt).getTime() - Date.now())
+    const timer = window.setTimeout(() => {
+      setEditorApprovals(current => current.filter(approval => approval.id !== editorApproval.id))
+    }, remaining)
+    return () => window.clearTimeout(timer)
+  }, [editorApproval])
 
   useEffect(() => window.studio?.onPageEnvironment(environment => { setPageEnvironment(environment) }), [])
 
@@ -763,7 +768,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     try {
       const subflows = await loadSubflowBundle(RPA_SERVICE_URL, graph)
       if (token !== runToken.current) return
-      if (workflowNeedsBrowser([graph, ...subflows]) && missingStartUrl(graph) && !hasConfiguredStartUrl(subflows)) throw new Error('流程和子流程都没有配置开始 URL；请在开始节点填写一个初始地址')
+      if (workflowNeedsStartUrl([graph, ...subflows])) throw new Error('流程和子流程都没有配置开始 URL；请在开始节点填写一个初始地址')
       await runDry(graph, {
         onUpdate: state => {
           if (token === runToken.current) setRun(state)
@@ -992,7 +997,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     activeEditorRunId.current = undefined
     if (runId !== undefined) void window.studio?.cancelWorkflow(runId, 'editor-exit').catch(() => undefined)
     setRunning(false)
-    setEditorApproval(undefined)
+    setEditorApprovals([])
     setEditorApprovalComment('')
     setView('home')
   }
@@ -1008,7 +1013,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
         setStoppingRunId(runId)
         try { await window.studio?.cancelWorkflow(runId, 'user') } catch { /* The run may already have ended. */ }
       }
-      setEditorApproval(undefined)
+      setEditorApprovals([])
       setEditorApprovalComment('')
       setRunning(false)
       setStoppingRunId(undefined)
@@ -1179,7 +1184,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     setEditorApprovalSubmitting(true)
     try {
       await studio.respondApproval(approval.id, decision, comment, editorReview?.id === approval.id ? editorReview.value : undefined)
-      setEditorApproval(undefined)
+      setEditorApprovals(current => current.filter(item => item.id !== approval.id))
       setEditorApprovalComment('')
       setNotice(decision === 'approved' ? '审批已通过，流程继续执行' : '审批已拒绝，流程进入拒绝分支')
     } catch (error) {

@@ -7,7 +7,7 @@ import { safeErrorMessage } from './error-message.ts'
 import { reviewOutputs, approvalReviewFromPrompt } from '../graph/approval-review.ts'
 import type { AgentOutputField, ElementLocator, JsonValue, ListRowMatchedAction, LoopConditionClause, NodeOutputs, WorkflowGraph, WorkflowNode, WorkflowLlmConfig, WorkflowFileReference } from '@graph/types.ts'
 import { asText, walkJsonPath, walkPath } from './bindings.ts'
-import { walkGraph, type RunHandlers, type RunState, type StepResult } from './walk.ts'
+import { walkGraph, type RunHandlers, type RunLogLine, type RunState, type StepResult, type WindowLoopProgress } from './walk.ts'
 import { assignVariable, initialContextValues, resolveBindingInContext, resolveExpression, resolveRequestBody, resolveRequestBodyPreview, runtimeInputValues, type WorkflowContext } from './context.ts'
 import { convertSetVariableValue } from './set-variable-type.ts'
 import { setVariableTarget } from '@graph/output-saving.ts'
@@ -18,6 +18,8 @@ import { runWorkflowCode } from './code-runtime.ts'
 import { decodeImageCollectionValue, normalizeImageSources } from './image-source.ts'
 import { findSwitchCaseIndex } from '@graph/switch-cases.ts'
 import { loopIterationTotal } from './loop.ts'
+import { executeWindowLoop } from './window-loop.ts'
+import { approvalsRequiringCurrentPage, windowLoopBody, windowLoopConfigError } from '@graph/window-loop.ts'
 import { ApiResponseError } from './api-response-error.ts'
 import { isPickedDropdownOption, pickedSelectorsTargetSameElement } from '@graph/picked-selector.ts'
 import { normalizeImageRecognitionMaxImages } from '@graph/image-recognition-limits.ts'
@@ -97,7 +99,10 @@ export interface ListRowOperationResult {
 
 export type ResolvedApiFormField = { readonly name: string; readonly type: 'text'; readonly value: string } | { readonly name: string; readonly type: 'file'; readonly file: WorkflowFileReference }
 
+export type OpenLoopWindow = (signal: AbortSignal) => Promise<{ readonly driver: BrowserDriver; close(): Promise<void> }>
+
 export interface BrowserDriver {
+  prepareLoopWindows?(): Promise<OpenLoopWindow>
   downloadFile?(selector: string, timeoutMs: number, maxBytes: number, signal?: AbortSignal): Promise<WorkflowFileReference>
   openPage(url: string, timeoutMs?: number): Promise<void>
   hover?(selector: string, timeoutMs?: number): Promise<void>
@@ -131,6 +136,7 @@ export interface BrowserDriver {
 }
 
 export interface BrowserRunOptions {
+  readonly signal?: AbortSignal
   /** Parallel tasks must join their approvals before committing outputs. */
   readonly blockingApprovals?: boolean
   readonly executionId?: string
@@ -287,15 +293,26 @@ function transformExtractValue(value: import('@graph/types.ts').JsonValue, trans
   return apply(value)
 }
 
-async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+async function withTimeout<T>(work: () => Promise<T>, ms: number, iteration?: AbortController): Promise<T> {
+  iteration?.signal.throwIfAborted()
   let timer: ReturnType<typeof setTimeout> | undefined
+  let cancel: (() => void) | undefined
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { reject(new Error(`超时 ${ms}ms`)) }, ms)
+    timer = setTimeout(() => {
+      const error = new Error(`超时 ${ms}ms`)
+      iteration?.abort(error)
+      reject(error)
+    }, ms)
+    if (iteration) {
+      cancel = () => reject(iteration.signal.reason)
+      iteration.signal.addEventListener('abort', cancel, { once: true })
+    }
   })
   try {
-    return await Promise.race([work, timeout])
+    return await Promise.race([work(), timeout])
   } finally {
     if (timer !== undefined) clearTimeout(timer)
+    if (cancel) iteration?.signal.removeEventListener('abort', cancel)
   }
 }
 
@@ -305,9 +322,11 @@ async function attempt(
   driver: BrowserDriver,
   context: WorkflowContext,
   timeoutMs = node.execution.timeoutMs,
+  iteration?: AbortController,
+  allowRetry = true,
 ): Promise<StepResult> {
   if (driver.currentUrl !== undefined) context.page.url = driver.currentUrl()
-  const tries = Math.max(1, node.execution.maxAttempts)
+  const tries = allowRetry ? Math.max(1, node.execution.maxAttempts) : 1
   let last = '执行失败'
   const attemptLogs: string[] = []
   for (let index = 0; index < tries; index += 1) {
@@ -315,7 +334,7 @@ async function attempt(
     let active = true
     const trace = (message: string): void => { if (active) progress.push(message) }
     try {
-      const result = await withTimeout(work(trace), timeoutMs)
+      const result = await withTimeout(() => work(trace), timeoutMs, iteration)
       active = false
       return { ...result, logs: [...attemptLogs, ...progress, ...(result.logs ?? [])] }
     } catch (error) {
@@ -327,7 +346,7 @@ async function attempt(
       context.failures[node.id] = count
       context.variables.failureCount = count
       context.variables[`failureCount_${node.id}`] = count
-      if (error instanceof FileDownloadError) break
+      if (error instanceof FileDownloadError || iteration?.signal.aborted) break
     }
   }
   const waiting = node.execution.onError === 'human-handoff'
@@ -435,18 +454,24 @@ function setLoopCounts(context: WorkflowContext, nodeId: string, successCount: n
 
 async function liveStep(
   node: WorkflowNode,
-  outputs: Readonly<Record<string, NodeOutputs>>,
   driver: BrowserDriver,
   context: WorkflowContext,
   loops: Map<string, LoopProgress>,
+  iteration?: AbortController,
+  afterWindowApproval = false,
 ): Promise<StepResult> {
+  iteration?.signal.throwIfAborted()
+  // A transport error after a POST/PATCH may occur after the business write succeeds.
+  const allowRetry = !afterWindowApproval || node.config.type !== 'api-request' || !/^(POST|PATCH)$/i.test(node.config.method)
+  const runAttempt = (work: Parameters<typeof attempt>[1], timeoutMs?: number) => attempt(node, work, driver, context, timeoutMs, iteration, allowRetry)
   // 页面可能在上一个点击、提交或脚本执行后发生了重定向。
   // 条件节点和变量绑定都应该读取当前页面，而不是上一个节点留下的快照。
   if (driver.currentUrl !== undefined) context.page.url = driver.currentUrl()
   if (node.config.type === 'start') {
     const url = String(resolveExpression(node.config.url, context)).trim()
     if (url === '') return { message: context.page.url ? `沿用当前页面 ${redactLogUrl(context.page.url)}` : '未配置初始 URL，跳过打开浏览器', outputs: { url: context.page.url } }
-    await driver.openPage(url)
+    if (iteration) await withTimeout(() => driver.openPage(url, node.execution.timeoutMs), node.execution.timeoutMs, iteration)
+    else await driver.openPage(url)
     context.page.url = url
     return { message: `已打开初始页面 ${redactLogUrl(url)}`, outputs: { url } }
   }
@@ -522,7 +547,7 @@ async function liveStep(
   if (node.config.type === 'api-listen') {
     if (driver.waitForResponse === undefined) throw new Error('当前浏览器驱动不支持接口监听')
     const config = node.config
-    return attempt(node, async (trace): Promise<StepResult> => {
+    return runAttempt(async (trace): Promise<StepResult> => {
       trace(`等待接口响应：${config.method}；${config.matchMode} 匹配；超时 ${config.timeoutMs}ms`)
       const response = await driver.waitForResponse!({ urlPattern: String(resolveExpression(config.urlPattern, context)), matchMode: config.matchMode, method: config.method, responseType: config.responseType, requestParams: (config.requestParams ?? []).filter(item => item.name.trim() !== '').map(item => ({ name: item.name, value: String(resolveExpression(item.value, context)) })), timeoutMs: config.timeoutMs })
       const value = config.jsonPath.trim() === '' ? response.data : walkJsonPath(response.data, config.jsonPath)
@@ -531,23 +556,23 @@ async function liveStep(
       if ((config.rawOutputName ?? 'responseData').trim() !== '') outputs[config.rawOutputName ?? 'responseData'] = response.data
       for (const field of config.fields ?? []) if (field.name.trim() !== '') outputs[field.name] = walkJsonPath(response.data, field.path)
       return { message: `已捕获接口响应并写入 ${outputName}`, logs: [`接口请求：${response.method} ${redactLogUrl(response.url)}`, `接口响应：HTTP ${response.status}`, `接口原始返回：\n${formatLogValue(response.data)}`, config.jsonPath.trim() === '' ? '未配置主 JSON 路径，主变量保留完整响应' : `主变量路径：${config.jsonPath}`, ...(config.fields ?? []).filter(field => field.name.trim() !== '').map(field => `字段变量：${field.name} ← ${field.path}`)], outputs }
-    }, driver, context, config.timeoutMs + 1_000)
+    }, config.timeoutMs + 1_000)
   }
   if (node.config.type === 'file-download') {
     const config = node.config
     if (!driver.downloadFile) throw new Error('当前浏览器驱动不支持页面文件下载')
-    return attempt(node, async (): Promise<StepResult> => {
+    return runAttempt(async (): Promise<StepResult> => {
       const selector = String(resolveExpression(config.selector, context))
       if (!selector.trim()) throw new Error('请配置文件下载按钮')
       if (!Number.isFinite(config.timeoutMs) || config.timeoutMs <= 0 || !Number.isFinite(config.maxSizeMb) || config.maxSizeMb < 1 || config.maxSizeMb > 1024) throw new Error('下载超时或文件大小上限无效')
       const file = await driver.downloadFile!(selector, config.timeoutMs, config.maxSizeMb * 1024 * 1024)
       return { message: `已下载文件「${file.fileName}」`, logs: [`文件大小：${file.size} 字节；类型：${file.mimeType}`, `文件暂存至 ${file.expiresAt}，仅在当前设备可用`], outputs: { [config.outputName || 'downloadedFile']: file } }
-    }, driver, context, config.timeoutMs + 1000)
+    }, config.timeoutMs + 1000)
   }
   if (node.config.type === 'api-request') {
     if (driver.requestApi === undefined) throw new Error('当前浏览器驱动不支持接口请求')
     const config = node.config
-    return attempt(node, async (trace): Promise<StepResult> => {
+    return runAttempt(async (trace): Promise<StepResult> => {
       const resolvePairs = (items: readonly { name: string; value: string }[] | undefined) => (items ?? []).filter(item => item.name.trim() !== '').map(item => ({ name: item.name, value: String(resolveExpression(item.value, context)) }))
       const url = String(resolveExpression(config.url, context))
       const queryParams = resolvePairs(config.queryParams)
@@ -600,7 +625,7 @@ async function liveStep(
         ...(rawOutputName.trim() === '' ? [] : [`原始响应变量：${rawOutputName}`]),
         ...(config.fields ?? []).filter(field => field.name.trim() !== '').map(field => `字段变量：${field.name} ← ${field.path}`),
       ], outputs: result }
-    }, driver, context, config.timeoutMs)
+    }, config.timeoutMs)
   }
   if (node.config.type === 'agent') {
     const outputs = node.config.outputs ?? []
@@ -797,7 +822,7 @@ async function liveStep(
   }
   if (node.config.type === 'list-row-action') {
     const config = node.config
-    return attempt(node, async (trace): Promise<StepResult> => {
+    return runAttempt(async (trace): Promise<StepResult> => {
       if (driver.operateListRows === undefined) throw new Error('当前浏览器驱动不支持列表行操作')
       const bound = resolveBindingInContext(config.source, context)
       const source = config.sourcePath.trim() === '' ? bound : walkJsonPath(bound, config.sourcePath)
@@ -846,7 +871,7 @@ async function liveStep(
       })
       trace(`列表行操作完成：匹配 ${result.matchedCount} 行，更新 ${result.updatedCount} 行，删除 ${result.deletedCount} 行，剩余 ${result.finalPageRows} 行`)
       return { message: `列表行操作完成：更新 ${result.updatedCount} 行，删除 ${result.deletedCount} 行`, outputs: { [config.outputName || 'listOperationResult']: result as unknown as JsonValue } }
-    }, driver, context, Math.max(node.execution.timeoutMs, node.execution.timeoutMs * Math.max(1, config.matchedActions.length + config.maxDeleteCount)))
+    }, Math.max(node.execution.timeoutMs, node.execution.timeoutMs * Math.max(1, config.matchedActions.length + config.maxDeleteCount)))
   }
   if (node.config.type === 'page-action') {
     const config = node.config
@@ -863,10 +888,11 @@ async function liveStep(
       const operationMs = step.type === 'wait' ? Math.max(node.execution.timeoutMs, step.ms) : stages * node.execution.timeoutMs
       return total + operationMs + Math.max(0, step.waitAfterMs ?? 0)
     }, 1_000) + dropdownWaitCount * dropdownWaitTimeoutMs
-    return attempt(node, async (trace): Promise<StepResult> => {
+    return runAttempt(async (trace): Promise<StepResult> => {
       const result: Record<string, import('@graph/types.ts').JsonValue> = {}
       let lastOpenedUrl = ''
       for (const [stepIndex, step] of config.steps.entries()) {
+        iteration?.signal.throwIfAborted()
         trace(`页面步骤 ${stepIndex + 1}/${config.steps.length} 开始：${step.type}`)
         try {
           const previousStep = config.steps[stepIndex - 1]
@@ -981,9 +1007,9 @@ async function liveStep(
         }
       }
       return { message: `已完成 ${config.steps.length} 个页面操作`, outputs: Object.keys(result).length > 0 ? result : undefined }
-    }, driver, context, pageActionTimeoutMs)
+    }, pageActionTimeoutMs)
   }
-  return attempt(node, async (trace): Promise<StepResult> => {
+  return runAttempt(async (trace): Promise<StepResult> => {
     const config = node.config
     if (config.type === 'open-page') {
       const url = requireText(String(resolveExpression(config.url, context)), 'URL')
@@ -1126,7 +1152,7 @@ async function liveStep(
     }
     if (config.type === 'handoff') return { message: '通知节点已执行；Webhook 由服务端异步投递' }
     return { message: `${NODE_CATALOG[node.type].title}` }
-  }, driver, context)
+  })
 }
 
 /**
@@ -1142,6 +1168,18 @@ export async function runBrowser(
   options: BrowserRunOptions = {},
 ): Promise<RunState> {
   const expandedGraph = expandSubflows(graph, options.subflows ?? [])
+  return runBrowserGraph(graph, expandedGraph, driver, handlers, options)
+}
+
+async function runBrowserGraph(
+  graph: WorkflowGraph,
+  expandedGraph: WorkflowGraph,
+  driver: BrowserDriver,
+  handlers: RunHandlers,
+  options: BrowserRunOptions,
+  iteration?: { readonly context: WorkflowContext; readonly controller: AbortController; readonly keepPageForApprovals: ReadonlySet<string> },
+): Promise<RunState> {
+  options.signal?.throwIfAborted()
   const runnableGraph = options.blockingApprovals ? {...expandedGraph,nodes:expandedGraph.nodes.map(node=>node.config.type==='approval'?{...node,config:{...node.config,executionMode:'blocking' as const}}:node)} : expandedGraph
   const resumeEdge = options.resumeApproval === undefined ? undefined : runnableGraph.edges.find(edge => edge.sourceNodeId === options.resumeApproval!.nodeId && edge.sourcePort === options.resumeApproval!.decision)
   if (options.resumeApproval && !resumeEdge) throw new Error(`审批节点的「${options.resumeApproval.decision}」出口没有后续连线`)
@@ -1156,7 +1194,7 @@ export async function runBrowser(
   if (!options.resumeApproval && !stopAtEmptyStart && workflowNeedsExistingPage([runnableGraph]) && (!options.allowExistingPage || (driver.currentUrl !== undefined && !usablePageUrl(driver.currentUrl())))) {
     throw new Error('流程和子流程都没有配置开始 URL，且没有可沿用的浏览器页面；请先打开目标页面，或在开始节点填写初始 URL。')
   }
-  const context: WorkflowContext = {
+  const context: WorkflowContext = iteration?.context ?? {
     inputs: runtimeInputValues(runnableGraph.context?.inputs, options.inputs),
     variables: { ...initialContextValues(runnableGraph.context?.variables), ...options.variables },
     failures: {},
@@ -1219,13 +1257,33 @@ export async function runBrowser(
   }
   let latestState: RunState | undefined
   let latestWalkState: RunState | undefined
-  const parallelLogs: import('./walk.ts').RunLogLine[] = []
+  const publishedLogs: RunLogLine[] = []
+  let seenWalkLogs = 0
   const parallelOutputs = new Map<string, {name:string; value:JsonValue}>()
+  const windowLoops: Record<string, WindowLoopProgress> = {}
+  const debugNodeStates: Record<string, RunState['nodes'][string]> = {}
+  const debugNodeOutputs: Record<string, NodeOutputs> = {}
+  const publishProgress = (next: RunState, waiting = false): void => {
+    const taskOutputs = Object.fromEntries([...parallelOutputs].map(([id, item]) => [id, { [item.name]: item.value }]))
+    latestState = {
+      ...next,
+      status: waiting ? 'waiting-approval' : next.status,
+      nodes: { ...next.nodes, ...debugNodeStates },
+      outputs: { ...next.outputs, ...taskOutputs, ...debugNodeOutputs },
+      logs: [...publishedLogs],
+      inputs: { ...context.inputs },
+      variables: { ...context.variables },
+      page: { ...context.page },
+      ...(Object.keys(windowLoops).length ? { windowLoops: { ...windowLoops } } : {}),
+    }
+    handlers.onUpdate(latestState)
+  }
   const stopUrlListener = driver.onUrlChange?.(url => {
     context.page.url = url
     if (latestState !== undefined) handlers.onUpdate({ ...latestState, page: { ...context.page } })
   })
   const loops = new Map<string, LoopProgress>()
+  let afterWindowApproval = iteration !== undefined && options.resumeApproval?.decision === 'approved'
   let state: RunState
   try { state = await walkGraph(runnableGraph, {
     ...handlers,
@@ -1235,15 +1293,20 @@ export async function runBrowser(
         if (values !== context.outputs[id] && config?.type === 'approval' && values[approvalOutputName(config)] !== undefined) context.variables[approvalOutputName(config)] = values[approvalOutputName(config)]!
       }
       Object.assign(context.outputs, next.outputs)
-      const logs = next.logs.map((log, index) => log.notificationEvent
-        ? { ...log, notificationValues: latestWalkState?.logs[index]?.notificationValues ?? notificationValuesFor(log.nodeId, log.notificationEvent) }
-        : log)
-      latestWalkState = { ...next, logs }
-      const taskOutputs = Object.fromEntries([...parallelOutputs].map(([id, item]) => [id, {[item.name]:item.value}]))
-      latestState = { ...next, outputs: {...next.outputs, ...taskOutputs}, logs: [...logs,...parallelLogs].sort((a,b)=>a.at-b.at), inputs: { ...context.inputs }, variables: { ...context.variables }, page: { ...context.page } }
-      handlers.onUpdate(latestState)
+      for (const log of next.logs.slice(seenWalkLogs)) {
+        publishedLogs.push(log.notificationEvent
+          ? { ...log, notificationValues: notificationValuesFor(log.nodeId, log.notificationEvent) }
+          : log)
+      }
+      seenWalkLogs = next.logs.length
+      latestWalkState = next
+      publishProgress(next)
     },
-    requestApproval: handlers.requestApproval === undefined ? undefined : prompt => handlers.requestApproval!({ ...prompt, notificationValues: notificationValuesFor(prompt.nodeId) }),
+    requestApproval: handlers.requestApproval === undefined ? undefined : async prompt => {
+      const decision = await handlers.requestApproval!({ ...prompt, notificationValues: notificationValuesFor(prompt.nodeId) })
+      if (iteration && decision.decision === 'approved') afterWindowApproval = true
+      return decision
+    },
     queueApproval: handlers.queueApproval === undefined ? undefined : (prompt, loopNodeId, outputs) => {
       const index = outputs[loopNodeId]?.index
       const secretDefaults = [graph, ...(options.subflows ?? [])].map(flow => ({
@@ -1263,21 +1326,79 @@ export async function runBrowser(
       })
       return handlers.queueApproval!({ ...prompt, notificationValues: notificationValuesFor(prompt.nodeId), continuation }, loopNodeId, outputs)
     },
-  }, async (node, outputs) => {
-    if (options.resumeApproval && node.type === 'approval') throw new Error('异步审批续跑分支暂不支持再次进入审批节点；请拆分为独立流程')
+  }, async node => {
+    options.signal?.throwIfAborted()
+    if (options.resumeApproval && !iteration && node.type === 'approval') throw new Error('异步审批续跑分支暂不支持再次进入审批节点；请拆分为独立流程')
     const beforeUrl = context.page.url
-    const result = node.config.type === 'parallel-tasks'
-      ? await executeParallelTasks({...node,config:node.config}, runnableGraph, context, driver, handlers, options, runBrowser, update => {
-          parallelLogs.push(...update.logs)
-          parallelOutputs.set(node.id, {name: node.config.type === 'parallel-tasks' ? node.config.outputName : '', value:update.result})
-          if (latestWalkState) {
-            const taskOutputs = Object.fromEntries([...parallelOutputs].map(([id,item])=>[id,{[item.name]:item.value}]))
-            const waiting = update.result && typeof update.result === 'object' && !Array.isArray(update.result) && (update.result as Record<string,JsonValue>).status === 'waiting-approval'
-            latestState = {...latestWalkState,status:waiting?'waiting-approval':latestWalkState.status,outputs:{...latestWalkState.outputs,...taskOutputs},logs:[...latestWalkState.logs,...parallelLogs].sort((a,b)=>a.at-b.at),inputs:{...context.inputs},variables:{...context.variables},page:{...context.page}}
-            handlers.onUpdate(latestState)
+    let result: StepResult
+    if (node.config.type === 'for-each' && node.config.windowExecution) {
+      const config = node.config
+      const error = windowLoopConfigError(config)
+      if (error) throw new Error(error)
+      const body = windowLoopBody(runnableGraph, node.id)
+      const keepPageForApprovals = approvalsRequiringCurrentPage(body)
+      if (workflowNeedsExistingPage([body])) throw new Error('多窗口循环体需要配置「打开页面」，每轮从自己的页面入口开始')
+      const collection = resolveBindingInContext(config.collection, context)
+      if (!Array.isArray(collection)) throw new Error('多窗口循环的数据源必须是数组')
+      const debugTarget = body.nodes.find(candidate => candidate.id === options.stopAfterNodeId)?.id
+      result = await executeWindowLoop(
+        { ...node, config: { ...config, windowExecution: node.config.windowExecution } },
+        collection.slice(0, config.maxItems), context, driver, options.signal,
+        async iteration => {
+          const childContext = { ...iteration.context, page: { url: '' } }
+          if (!iteration.resume) {
+            setLoopVariables(childContext, config, iteration.item, iteration.index)
+            childContext.outputs[node.id] = loopValues(config, iteration.item, iteration.index)
           }
-        })
-      : await liveStep(node, { ...initialOutputs, ...outputs }, driver, context, loops)
+          const windowIteration = { loopNodeId: node.id, iterationIndex: iteration.index }
+          const identifyApproval = (prompt: ApprovalPrompt): ApprovalPrompt => ({
+            ...prompt, windowIteration, nodeName: `第 ${iteration.index + 1} 轮 / ${prompt.nodeName}`.slice(0, 200),
+          })
+          const childState = await runBrowserGraph(graph, body, iteration.driver, {
+            wait: handlers.wait,
+            onUpdate: iteration.onUpdate,
+            requestApproval: handlers.requestApproval && (async prompt => {
+              const decision = await handlers.requestApproval!(identifyApproval(prompt))
+              iteration.onApprovalDecision(decision.decision)
+              return decision
+            }),
+            registerWindowApproval: handlers.registerWindowApproval,
+          }, {
+            ...options, allowExistingPage: false,
+            resumeApproval: iteration.resume && { ...iteration.resume.decision, nodeId: iteration.resume.prompt.nodeId },
+            stopAfterNodeId: debugTarget, outputs: childContext.outputs,
+          }, { context: childContext, controller: iteration.controller, keepPageForApprovals })
+          if (debugTarget && childState.nodes[debugTarget] === 'succeeded') {
+            debugNodeStates[debugTarget] = 'succeeded'
+            const output = childState.outputs[debugTarget]
+            if (output !== undefined) debugNodeOutputs[debugTarget] = output
+          }
+          return childState.suspendedApproval
+            ? { ...childState, suspendedApproval: identifyApproval(childState.suspendedApproval) }
+            : childState
+        },
+        (progress, logs) => {
+          windowLoops[node.id] = progress
+          publishedLogs.push(...logs.map(line => line.notificationEvent && !line.notificationValues
+            ? { ...line, notificationValues: notificationValuesFor(line.nodeId, line.notificationEvent) } : line))
+          if (latestWalkState) publishProgress(latestWalkState, progress.waitingApproval > 0 && progress.running === 0 && progress.pending === 0)
+        },
+        debugTarget,
+        handlers.registerWindowApproval,
+      )
+      const progress = windowLoops[node.id]!
+      setLoopCounts(context, node.id, progress.succeeded, progress.failed)
+    } else if (node.config.type === 'parallel-tasks') {
+      const config = node.config
+      result = await executeParallelTasks({ ...node, config }, runnableGraph, context, driver, handlers, options, runBrowser, update => {
+        publishedLogs.push(...update.logs)
+        parallelOutputs.set(node.id, { name: config.outputName, value: update.result })
+        const waiting = update.result && typeof update.result === 'object' && !Array.isArray(update.result) && (update.result as Record<string, JsonValue>).status === 'waiting-approval'
+        if (latestWalkState) publishProgress(latestWalkState, waiting === true)
+      })
+    } else {
+      result = await liveStep(node, driver, context, loops, iteration?.controller, afterWindowApproval)
+    }
     parallelOutputs.delete(node.id)
     if (hasLoop) {
       if (node.type === 'for-each') {
@@ -1336,7 +1457,20 @@ export async function runBrowser(
       logs.push(`页面 URL 已更新：${beforeUrl ? redactLogUrl(beforeUrl) : '(空)'} → ${redactLogUrl(context.page.url)}`)
     }
     return logs.length === 0 ? result : { ...result, logs }
-  }, { stopAfterNodeId: options.stopAfterNodeId, startAtNodeId: resumeEdge?.targetNodeId, initialOutputs, resumeContinuation: options.resumeApproval !== undefined, deferApprovals: options.executionId !== undefined })
+  }, {
+    stopAfterNodeId: options.stopAfterNodeId,
+    startAtNodeId: resumeEdge?.targetNodeId,
+    initialOutputs,
+    resumeContinuation: options.resumeApproval !== undefined,
+    deferApprovals: options.executionId !== undefined,
+    finishIteration: iteration !== undefined,
+    suspendWindowApproval: iteration !== undefined && handlers.registerWindowApproval !== undefined,
+    keepPageForApprovals: iteration?.keepPageForApprovals,
+  })
   } finally { stopUrlListener?.() }
-  return { ...state, logs: latestState?.logs ?? state.logs, inputs: { ...context.inputs }, variables: { ...context.variables }, page: { ...context.page } }
+  options.signal?.throwIfAborted()
+  const suspendedApproval = state.suspendedApproval
+  return { ...(latestState ?? state), inputs: { ...context.inputs }, variables: { ...context.variables }, page: { ...context.page },
+    ...(suspendedApproval && { suspendedApproval: { ...suspendedApproval, notificationValues: notificationValuesFor(suspendedApproval.nodeId) } }),
+  }
 }

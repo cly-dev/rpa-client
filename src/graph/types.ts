@@ -174,7 +174,14 @@ export interface ApiFormField {
 }
 export interface ApiRequestConfig { readonly type: 'api-request'; readonly url: string; readonly method: string; readonly queryParams?: readonly ApiRequestParam[]; readonly headers?: readonly ApiRequestParam[]; readonly body: string; readonly bodyType?: 'raw' | 'multipart' | 'binary'; readonly formFields?: readonly ApiFormField[]; readonly file?: ValueBinding; readonly responseType: 'json' | 'text'; readonly jsonPath: string; readonly outputName: string; readonly outputMode?: OutputVariableMode; readonly updateVariable?: string; readonly rawOutputName?: string; readonly fields?: readonly ApiListenField[]; readonly timeoutMs: number }
 export interface LoopConditionClause { readonly binding: ValueBinding; readonly path?: string; readonly transform?: { readonly operation: 'add' | 'subtract' | 'multiply' | 'divide'; readonly value: string }; readonly operator: 'equals' | 'notEquals' | 'contains' | 'greaterThan' | 'greaterThanOrEqual' | 'lessThan' | 'lessThanOrEqual' | 'isEmpty' | 'isNotEmpty'; readonly value?: JsonValue }
-export interface ForEachConfig { readonly type: 'for-each'; readonly collection: ValueBinding; readonly condition?: string; readonly conditionClauses?: readonly LoopConditionClause[]; readonly conditionLogic?: 'and' | 'or'; readonly itemVar: string; readonly indexVar: string; readonly declaredVariables?: readonly string[]; readonly maxItems: number; readonly retryCount: number; readonly onItemError: 'skip' | 'stop' }
+export interface WindowLoopConfig {
+  readonly concurrency: number
+  readonly retryCount: number
+  readonly outputName: string
+  readonly collectVariables: readonly string[]
+}
+
+export interface ForEachConfig { readonly type: 'for-each'; readonly collection: ValueBinding; readonly condition?: string; readonly conditionClauses?: readonly LoopConditionClause[]; readonly conditionLogic?: 'and' | 'or'; readonly itemVar: string; readonly indexVar: string; readonly declaredVariables?: readonly string[]; readonly maxItems: number; readonly retryCount: number; readonly onItemError: 'skip' | 'stop'; readonly windowExecution?: WindowLoopConfig }
 
 export type LocatorStrategy = 'css' | 'xpath' | 'text' | 'role' | 'label' | 'placeholder' | 'testId'
 
@@ -407,6 +414,7 @@ export interface ApprovalPrompt {
   readonly notifications?: NodeNotificationConfig
   readonly notificationValues?: Readonly<Record<string, JsonValue>>
   readonly continuation?: ApprovalContinuation
+  readonly windowIteration?: { readonly loopNodeId: string; readonly iterationIndex: number; readonly persisted?: boolean }
 }
 
 export interface ApprovalDecision {
@@ -605,6 +613,7 @@ export type ValidationCode =
   | 'webhook-url-missing'
   | 'webhook-body-invalid'
   | 'deferred-approval-branch-invalid'
+  | 'window-loop-invalid'
 
 export interface ValidationIssue {
   readonly code: ValidationCode

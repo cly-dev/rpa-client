@@ -26,6 +26,7 @@ import { upstreamNodes } from './upstream-nodes.ts'
 import { reconcileSubflowMappings, type MappingReconciliation } from './subflow-version.ts'
 import { importNodeJson } from './json-transfer.ts'
 import { displayPickedSelector } from './selector-display.ts'
+import { DEFAULT_WINDOW_LOOP, MAX_WINDOW_LOOP_CONCURRENCY } from '@graph/window-loop.ts'
 
 const TaskEditContext = createContext<((ownerId:string,taskId:string)=>void)|undefined>(undefined)
 const SubflowGraphsContext = createContext<readonly WorkflowGraph[]>([])
@@ -480,14 +481,22 @@ function ConfigFields({
       return null
     case 'continue-loop':
       return <p className="properties-hint">执行到这里会结束当前这一轮，自动返回循环节点判断是否进入下一轮。此节点只能放在循环体内，不需要连接出口；全部循环结束后会从循环节点的“完成”出口继续。</p>
-    case 'for-each':
+    case 'for-each': {
+      const windows = config.windowExecution
       return <div className="loop-config">
         <section className="loop-config-section">
-          <div className="loop-section-title"><strong>1. 循环数据源</strong><span>可选</span></div>
-          <BindingField graph={graph} nodeId={node.id} label="选择数组或变量" binding={config.collection} onChange={collection => { onChange({ ...config, collection }, { ...node.inputBindings, collection }) }} />
-          <p className="properties-hint">选择一个数组变量后，每次循环会处理其中一项；也可以不选，单独使用循环条件。</p>
+          <label>执行方式<select value={windows ? 'windows' : 'serial'} onChange={event => {
+            onChange({ ...config, windowExecution: event.target.value === 'windows' ? DEFAULT_WINDOW_LOOP : undefined })
+          }}><option value="serial">串行</option><option value="windows">多窗口并行</option></select></label>
+          {windows ? <label>并发窗口数<ClearableNumberInput min={1} max={MAX_WINDOW_LOOP_CONCURRENCY} value={windows.concurrency} onChange={event => onChange({ ...config, windowExecution: { ...windows, concurrency: Number(event.target.value) } })} /></label> : null}
+          {windows ? <p className="properties-hint">每项在独立浏览器会话中执行。页面操作前请打开本轮目标地址，例如 <code>{'{{item.detailUrl}}'}</code>。</p> : null}
         </section>
-        <section className="loop-config-section loop-condition-section">
+        <section className="loop-config-section">
+          <div className="loop-section-title"><strong>1. 循环数据源</strong><span>{windows ? '数组' : '可选'}</span></div>
+          <BindingField graph={graph} nodeId={node.id} label="选择数组或变量" binding={config.collection} onChange={collection => { onChange({ ...config, collection }, { ...node.inputBindings, collection }) }} />
+          <p className="properties-hint">{windows ? '进入循环后固定本次要处理的数组。' : '选择一个数组变量后，每次循环会处理其中一项；也可以不选，单独使用循环条件。'}</p>
+        </section>
+        {!windows || (config.conditionClauses?.length ?? 0) > 0 || config.condition?.trim() ? <section className="loop-config-section loop-condition-section">
           <div className="loop-section-title"><strong>2. 循环条件</strong><span>满足条件才继续</span></div>
           <div className="loop-logic-row"><span>条件关系</span><select value={config.conditionLogic ?? 'and'} onChange={event => { onChange({ ...config, conditionLogic: event.target.value === 'or' ? 'or' : 'and' }) }}><option value="and">全部满足（AND）</option><option value="or">任一满足（OR）</option></select></div>
           {(config.conditionClauses ?? []).map((clause, index) => <div className="loop-condition-row" key={`loop-condition-${index}`}>
@@ -502,7 +511,8 @@ function ConfigFields({
           <p className="properties-hint">循环条件可选当前项和索引，因为它们会在每轮判断前赋值；循环体后续节点的产出不能直接作为本轮条件。若要在下一轮使用上一轮结果，请预先声明有初值的流程变量，并在循环体内更新。</p>
           {(config.conditionClauses ?? []).length === 0 && (config.condition?.trim() ?? '') === '' ? <p className="properties-hint">未添加条件时，默认执行到数组遍历结束；添加条件后，最多执行高级设置中的最大处理条数。</p> : null}
           {config.condition !== undefined && config.condition.trim() !== '' ? <details className="loop-legacy-condition"><summary>已存在旧版条件表达式</summary><input value={config.condition} onChange={event => { onChange({ ...config, condition: event.target.value }) }} /><p className="properties-hint">添加结构化条件后，将优先使用上面的条件行。</p></details> : null}
-        </section>
+          {windows ? <p className="properties-hint">多窗口并行需要清空循环条件。切回串行可继续使用条件。</p> : null}
+        </section> : null}
         <section className="loop-config-section">
           <div className="loop-section-title"><strong>3. 循环变量</strong><button type="button" onClick={() => { onChange({ ...config, declaredVariables: [...(config.declaredVariables ?? []), ''] }) }}>＋添加变量</button></div>
           <p className="properties-hint">默认可用 <code>{config.itemVar || 'item'}</code>（当前项）和 <code>{config.indexVar || 'index'}</code>（当前序号）。需要额外名称时再添加。</p>
@@ -510,15 +520,26 @@ function ConfigFields({
           {(config.declaredVariables ?? []).length === 0 ? <div className="loop-empty-state">暂未添加额外变量</div> : null}
           <p className="properties-hint">声明字段名后，会把当前项的同名字段作为独立变量。例如声明 <code>id</code> 后，可直接使用 <code>{'{{id}}'}</code>；仍可用 <code>{`{{${config.itemVar || 'item'}.id}}`}</code> 读取原始当前项。</p>
         </section>
+        {windows ? <section className="loop-config-section">
+          <div className="loop-section-title"><strong>结果汇总</strong><button type="button" onClick={() => onChange({ ...config, windowExecution: { ...windows, collectVariables: [...windows.collectVariables, ''] } })}>＋添加变量</button></div>
+          <label>汇总结果变量<input value={windows.outputName} onChange={event => onChange({ ...config, windowExecution: { ...windows, outputName: event.target.value.trim() } })} /></label>
+          <p className="properties-hint">按数组顺序输出每项状态。添加变量路径可把本轮的值写入该项的 <code>outputs</code>。</p>
+          {windows.collectVariables.map((name, index) => <div className="ai-field-row" key={index}>
+            <input aria-label={`汇总变量 ${index + 1}`} placeholder="例如 order.status" value={name} onChange={event => onChange({ ...config, windowExecution: { ...windows, collectVariables: windows.collectVariables.map((item, i) => i === index ? event.target.value.trim() : item) } })} />
+            <button type="button" aria-label={`移除汇总变量 ${index + 1}`} onClick={() => onChange({ ...config, windowExecution: { ...windows, collectVariables: windows.collectVariables.filter((_, i) => i !== index) } })}>删除</button>
+          </div>)}
+        </section> : null}
         <details className="loop-advanced"><summary>高级设置</summary><div className="loop-advanced-grid">
           <label>最大处理条数<ClearableNumberInput min={1} value={config.maxItems} onChange={event => { onChange({ ...config, maxItems: Number(event.target.value) }) }} /></label>
-          <label>单项重试次数<ClearableNumberInput min={0} value={config.retryCount} onChange={event => { onChange({ ...config, retryCount: Number(event.target.value) }) }} /></label>
+          {windows ? <label>整轮重试次数<ClearableNumberInput min={0} value={windows.retryCount} onChange={event => onChange({ ...config, windowExecution: { ...windows, retryCount: Number(event.target.value) } })} /></label>
+            : <label>单项重试次数<ClearableNumberInput min={0} value={config.retryCount} onChange={event => { onChange({ ...config, retryCount: Number(event.target.value) }) }} /></label>}
           <label>单项失败策略<select value={config.onItemError} onChange={event => { onChange({ ...config, onItemError: event.target.value === 'stop' ? 'stop' : 'skip' }) }}><option value="skip">跳过当前项</option><option value="stop">停止整个流程</option></select></label>
           <label>当前项变量<input value={config.itemVar} onChange={event => { onChange({ ...config, itemVar: event.target.value }) }} placeholder="item" /></label>
           <label>当前索引变量<input value={config.indexVar} onChange={event => { onChange({ ...config, indexVar: event.target.value }) }} placeholder="index" /></label>
         </div></details>
-        <p className="properties-hint loop-connection-hint">连接方式：“循环体”出口 → 处理节点 → “本次循环结束”节点；它会自动进入下一轮，无需连回循环入口。“完成”出口连接全部循环结束后的下一步。</p>
+        <p className="properties-hint loop-connection-hint">{windows ? '循环体的每条分支都要到达「本次循环结束」。已派发的轮次全部收尾后，流程从「完成」出口继续。' : '连接方式：“循环体”出口 → 处理节点 → “本次循环结束”节点；它会自动进入下一轮，无需连回循环入口。“完成”出口连接全部循环结束后的下一步。'}</p>
       </div>
+    }
     case 'page-action':
       return <><p className="properties-hint variable-injection-hint">页面操作中的 URL、选择器和输入内容都支持引用变量，例如 <code>{'{{tableData[0].id}}'}</code>。</p><PageActionEditor graph={graph} nodeId={node.id} steps={config.steps} onChange={steps => { onChange({ ...config, steps }) }} onPick={onPick} /></>
     case 'list-row-action':
@@ -771,6 +792,7 @@ function ApprovalEditor({ graph, node, config, onChange }: { graph: WorkflowGrap
     {config.fields.length === 0 ? <p className="properties-hint">可以添加订单号、金额等需要审批人核对的信息。</p> : null}
     <label className="checkbox-label"><input type="checkbox" checked={config.requireCommentOnReject} onChange={event => { onChange({ ...config, requireCommentOnReject: event.target.checked }) }} />拒绝时必须填写意见</label>
     <label>循环内审批方式<select value={config.executionMode ?? 'deferred-in-loop'} onChange={event => { onChange({ ...config, executionMode: event.target.value === 'blocking' ? 'blocking' : 'deferred-in-loop' }) }}><option value="deferred-in-loop">挂起当前轮，继续下一轮</option><option value="blocking">等待审批后继续</option></select></label>
+    <p className="properties-hint">多窗口并行时，如果审批后的步骤还需要当前页面，该轮会保留窗口等待审批。</p>
     <p className="properties-hint">仅在循环体内生效。挂起后立即进入下一轮，审批分支稍后独立续跑；循环后的节点也会继续执行，不能直接使用尚未产生的审批结果。需要操作页面时，请在审批分支先使用“打开页面”节点。</p>
     <label>审批超时（分钟）<ClearableNumberInput min={1} value={config.timeoutMinutes} onChange={event => { onChange({ ...config, timeoutMinutes: Math.max(1, Number(event.target.value) || 1) }) }} /></label>
     <p className="properties-hint">当前执行人审批。通过、拒绝和超时分别从对应出口继续。</p>

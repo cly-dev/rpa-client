@@ -58,6 +58,11 @@ export function nodeOutputDefinitions(node: WorkflowNode): NodeOutputDefinition[
     output('item', '当前项'); output('index', '当前索引', 'number')
     output(c.itemVar || 'item', '当前项'); output(c.indexVar || 'index', '当前索引', 'number')
     for (const name of c.declaredVariables ?? []) output(name, '当前项字段')
+    if (c.windowExecution) {
+      output(c.windowExecution.outputName, '逐项汇总', 'array')
+      output('successCount', '成功轮次', 'number')
+      output('failureCount', '失败轮次', 'number')
+    }
   } else for (const port of NODE_CATALOG[node.type].dataOutputs) output(port.name, port.label)
   return result.filter((item, index, all) => all.findIndex(other => other.name === item.name) === index)
 }

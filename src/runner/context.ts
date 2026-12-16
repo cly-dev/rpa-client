@@ -41,7 +41,7 @@ function getPath(root: unknown, path: string): JsonValue {
     const match = /^(.*?)(?:\[(\d+)\])?$/.exec(part)
     if (match === null || current === null || typeof current !== 'object') return null
     const key = match[1]
-    current = Array.isArray(current) ? current[Number(key)] : (current as Record<string, unknown>)[key]
+    current = Array.isArray(current) ? current[Number(key)] : Object.hasOwn(current, key) ? (current as Record<string, unknown>)[key] : undefined
     if (match[2] !== undefined) current = Array.isArray(current) ? current[Number(match[2])] : undefined
   }
   return isJsonValue(current) ? current : null
@@ -135,11 +135,14 @@ export function assignVariable(context: WorkflowContext, name: string, value: Js
   const clean = name.trim()
   if (!/^[A-Za-z_][A-Za-z0-9_.]*$/.test(clean)) throw new Error(`变量名无效：${name}`)
   const parts = clean.split('.')
+  const write = (target: Record<string, JsonValue>, key: string, value: JsonValue): void => {
+    Object.defineProperty(target, key, { value, configurable: true, enumerable: true, writable: true })
+  }
   let target = context.variables
   for (const part of parts.slice(0, -1)) {
-    const current = target[part]
-    if (current === null || typeof current !== 'object' || Array.isArray(current)) target[part] = {}
+    const current = Object.hasOwn(target, part) ? target[part] : undefined
+    if (current === null || typeof current !== 'object' || Array.isArray(current)) write(target, part, {})
     target = target[part] as Record<string, JsonValue>
   }
-  target[parts.at(-1) as string] = value
+  write(target, parts.at(-1)!, value)
 }

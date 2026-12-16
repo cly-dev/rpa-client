@@ -30,6 +30,13 @@ export function workflowNeedsExistingPage(graphs: readonly WorkflowGraph[]): boo
   return workflowNeedsBrowser(graphs) && !workflowHasNavigation(graphs)
 }
 
+/** Window loops can supply their initial navigation inside the loop body. */
+export function workflowNeedsStartUrl(graphs: readonly WorkflowGraph[]): boolean {
+  if (!workflowNeedsBrowser(graphs) || graphs.some(graph => graph.nodes.some(node => node.config.type === 'start' && node.config.url.trim() !== ''))) return false
+  const hasWindowLoop = graphs.some(graph => graph.nodes.some(node => node.config.type === 'for-each' && node.config.windowExecution))
+  return !hasWindowLoop || !workflowHasNavigation(graphs)
+}
+
 export function usablePageUrl(url: string | undefined): boolean {
   const clean = url?.trim() ?? ''
   return clean !== '' && !/^about:blank(?:$|[?#])/i.test(clean)

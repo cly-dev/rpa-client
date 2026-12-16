@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { firstIssue, missingStartUrl } from "@graph/validate.ts";
+import { firstIssue } from "@graph/validate.ts";
 import type {
   ApprovalPrompt,
   JsonValue,
@@ -7,7 +7,7 @@ import type {
   WorkflowGraph,
 } from "@graph/types.ts";
 import type { DryRunState } from "@runner/dry-run.ts";
-import { workflowNeedsBrowser } from "@runner/page-requirement.ts";
+import { workflowNeedsStartUrl } from "@runner/page-requirement.ts";
 import { executionEventTone, failedRunReason, readableRunError } from "./execution-message.ts";
 import { safeEventMessage } from './execution-log.ts';
 import { BrowserModePicker } from './BrowserModePicker.tsx';
@@ -25,6 +25,7 @@ import {
   RPA_SERVICE_URL,
   appendExecutionEvents,
   createApproval,
+  getApproval,
   createExecution,
   createSchedule,
   deleteSchedule,
@@ -391,8 +392,19 @@ export function ExecutionCenter({
   useEffect(() => {
     const studio = window.studio;
     if (studio === undefined) return;
-    return studio.onApprovalRequest((prompt: ApprovalPrompt) => {
-      if (isScheduledExecutionActive(prompt.executionId)) return;
+    const onWindowApprovalCreated = (event: Event): void => {
+      const record = (event as CustomEvent<ApprovalRecord>).detail;
+      setApprovals(current => [record, ...current.filter(item => item.id !== record.id)]);
+      setApprovalTotal(current => current + 1);
+      setActiveApproval(current => current ?? record);
+      setApprovalView('pending');
+      setTab('approvals');
+      setNotice('本轮待审批，其他工单可继续执行');
+      onApprovalRequested?.();
+    };
+    window.addEventListener('rpa:window-approval-created', onWindowApprovalCreated);
+    const stop = studio.onApprovalRequest((prompt: ApprovalPrompt) => {
+      if (prompt.windowIteration || isScheduledExecutionActive(prompt.executionId)) return;
       void (async () => {
         try {
           const device = await studio.getDeviceInfo();
@@ -429,13 +441,17 @@ export function ExecutionCenter({
         }
       })();
     });
+    return () => {
+      stop();
+      window.removeEventListener('rpa:window-approval-created', onWindowApprovalCreated);
+    };
   }, [onApprovalRequested]);
 
   const submitApproval = async (
     decision: "approved" | "rejected",
   ): Promise<void> => {
     if (activeApproval === undefined || window.studio === undefined) return;
-    if (!activeApproval.continuationStatus && live?.record.id !== activeApproval.executionId && !isScheduledExecutionActive(activeApproval.executionId)) {
+    if (!activeApproval.windowIteration && !activeApproval.continuationStatus && live?.record.id !== activeApproval.executionId && !isScheduledExecutionActive(activeApproval.executionId)) {
       setNotice(
         "这条审批对应的本机执行已经不在运行，当前版本无法恢复，请重新执行流程",
       );
@@ -453,6 +469,9 @@ export function ExecutionCenter({
     if (decision === 'approved' && activeApprovalReview && !localReview) { setNotice('请检查审核内容是否有效'); return; }
     setApprovalSubmitting(true);
     try {
+      if (activeApproval.windowIteration && !(await window.studio.canRespondApproval(activeApproval.id)).active) {
+        throw new Error('该工单的本机审批已超时或执行已结束');
+      }
       const device = await window.studio.getDeviceInfo();
       const comment = approvalComment.trim();
       let saved;
@@ -469,22 +488,27 @@ export function ExecutionCenter({
         // Retry should still unblock the waiting runner with the edited review content.
         const message = error instanceof Error ? error.message : String(error);
         if (!/already decided|已经处理|已经决定/i.test(message)) throw error;
-        saved = { ...activeApproval, reviewResult: localReview ?? activeApproval.reviewResult, status: decision, comment };
+        saved = activeApproval.windowIteration
+          ? await getApproval(RPA_SERVICE_URL, activeApproval.id)
+          : { ...activeApproval, reviewResult: localReview ?? activeApproval.reviewResult, status: decision, comment };
       }
-      const reviewForResume = saved.reviewResult ?? localReview;
-      if (!activeApproval.continuationStatus) await window.studio.respondApproval(activeApproval.id, decision, comment, reviewForResume);
+      const reviewForResume = saved.reviewResult ?? (activeApproval.windowIteration ? undefined : localReview);
+      if (!activeApproval.continuationStatus) {
+        if (saved.status !== 'approved' && saved.status !== 'rejected') throw new Error('审批已经结束，请刷新审批列表');
+        await window.studio.respondApproval(activeApproval.id, saved.status, saved.comment ?? comment, reviewForResume);
+      }
       else window.dispatchEvent(new Event('rpa:approval-continuation-ready'));
       setApprovals((current) => current.filter((item) => item.id !== saved.id));
       setApprovalTotal((current) => Math.max(0, current - 1));
       setActiveApproval(undefined);
       setApprovalComment("");
-      setLive((current) => activeApproval.continuationStatus ? current :
+      setLive((current) => activeApproval.continuationStatus || activeApproval.windowIteration ? current :
         current === undefined
           ? current
           : { ...current, record: { ...current.record, status: "running" } },
       );
       setNotice(
-        activeApproval.continuationStatus ? '审批已处理，该轮分支将在本机空闲后续跑' : decision === "approved"
+        activeApproval.windowIteration ? '本轮审批已处理，将继续执行该工单' : activeApproval.continuationStatus ? '审批已处理，该轮分支将在本机空闲后续跑' : decision === "approved"
           ? "审批已通过，流程继续执行"
           : "审批已拒绝，流程进入拒绝分支",
       );
@@ -560,7 +584,7 @@ export function ExecutionCenter({
       setLaunching(true);
       const device = await studio.getDeviceInfo();
       const subflows = await loadSubflowBundle(RPA_SERVICE_URL, launchGraph);
-      if (workflowNeedsBrowser([launchGraph, ...subflows]) && missingStartUrl(launchGraph) && !subflows.some(item => item.nodes.some(node => node.config.type === 'start' && node.config.url.trim() !== ''))) {
+      if (workflowNeedsStartUrl([launchGraph, ...subflows])) {
         throw new Error('流程和子流程都没有配置开始 URL，无法定时运行页面步骤');
       }
       await createSchedule(RPA_SERVICE_URL, {
@@ -671,16 +695,7 @@ export function ExecutionCenter({
     try {
       const device = await studio.getDeviceInfo();
       const subflows = await loadSubflowBundle(RPA_SERVICE_URL, launchGraph);
-      if (
-        workflowNeedsBrowser([launchGraph, ...subflows]) &&
-        missingStartUrl(launchGraph) &&
-        !subflows.some((item) =>
-          item.nodes.some(
-            (node) =>
-              node.config.type === "start" && node.config.url.trim() !== "",
-          ),
-        )
-      ) {
+      if (workflowNeedsStartUrl([launchGraph, ...subflows])) {
         throw new Error(
           "流程和子流程都没有配置开始 URL；请在开始节点填写一个初始地址",
         );

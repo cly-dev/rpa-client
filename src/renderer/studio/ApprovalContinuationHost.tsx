@@ -5,13 +5,32 @@ import { ExecutionLogUploader } from './execution-log-uploader.ts'
 import { redactExecutionJson, safeEventMessage } from './execution-log.ts'
 import { hydrateScheduledSecrets, scheduledSecretStrings } from './scheduled-secrets.ts'
 import {
-  RPA_SERVICE_URL, appendExecutionEvents, claimApprovalContinuation, completeApprovalContinuation,
+  RPA_SERVICE_URL, appendExecutionEvents, claimApprovalContinuation, completeApprovalContinuation, createApproval,
   finishExecution, getWorkflowRevision, listReadyApprovalContinuations, loadSubflowBundle, renewApprovalContinuation,
 } from '../workflow-api.ts'
 
 /** The service keeps the queue; only this signed-in executor device runs the branch. */
 export function ApprovalContinuationHost(): ReactNode {
   const busy = useRef(false)
+  useEffect(() => {
+    const studio = window.studio
+    return studio?.onApprovalRequest(prompt => {
+      if (!prompt.windowIteration?.persisted) return
+      void (async () => {
+        try {
+          const device = await studio.getDeviceInfo()
+          const record = await createApproval(RPA_SERVICE_URL, prompt, device)
+          if (!record.windowIteration) throw new Error('服务端尚未支持多窗口审批，请先更新服务端')
+          if ((await studio.acknowledgeApprovalQueued(prompt.id)).ok) {
+            window.dispatchEvent(new CustomEvent('rpa:window-approval-created', { detail: record }))
+          }
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          await studio.acknowledgeApprovalQueued(prompt.id, `审批服务不可用：${reason}`).catch(() => undefined)
+        }
+      })()
+    })
+  }, [])
   useEffect(() => {
     const studio = window.studio
     if (!studio) return

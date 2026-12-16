@@ -42,6 +42,13 @@ export function createLazyBrowserDriver<T extends BrowserSession>(
     get(target, property) {
       if (property === 'currentUrl') return () => session?.driver.currentUrl?.() ?? ''
       if (property === 'currentTitle') return session?.driver.currentTitle === undefined ? undefined : () => session!.driver.currentTitle!()
+      if (property === 'prepareLoopWindows') return async () => {
+        signal?.throwIfAborted()
+        const source = await pageDriver()
+        signal?.throwIfAborted()
+        if (!source.prepareLoopWindows) throw new Error('当前浏览器驱动不支持多窗口循环')
+        return source.prepareLoopWindows()
+      }
       if (property === 'onUrlChange') return (listener: (url: string) => void) => {
         urlListeners.add(listener)
         if (session !== undefined && stopSessionListener === undefined) attachListener()

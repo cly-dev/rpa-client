@@ -10,6 +10,8 @@ import { jsonRequestBodyTemplateError } from './json-request-template.ts'
 import { notificationContentError, validDingTalkRobotUrl, webhookBodyTemplateError } from './webhook-body-template.ts'
 import { DEFAULT_IMAGE_RECOGNITION_MAX_IMAGES, MAX_IMAGE_RECOGNITION_MAX_IMAGES } from './image-recognition-limits.ts'
 import { webhookDestinations, selectedWebhookDestinations } from './webhook-destinations.ts'
+import { windowLoopBody, windowLoopConfigError } from './window-loop.ts'
+import { expandSubflows } from './expand-subflows.ts'
 
 const MESSAGES: Record<ValidationIssue['code'], string> = {
   'empty-name': '节点名称不能为空',
@@ -50,6 +52,7 @@ const MESSAGES: Record<ValidationIssue['code'], string> = {
   'webhook-url-missing': '已启用通知，请先在流程 Webhook 设置中填写地址',
   'webhook-body-invalid': 'Webhook 消息体模板无效',
   'deferred-approval-branch-invalid': '循环内异步审批分支需要独立续跑，不能依赖审批前的浏览器页面，也不能再次进入审批节点',
+  'window-loop-invalid': '多窗口循环配置无效',
 }
 
 function validApiUrl(url: string): boolean {
@@ -108,10 +111,14 @@ function dataOutputNames(node: WorkflowGraph['nodes'][number]): string[] {
 export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowGraph[] = [], externalNodes: readonly WorkflowNode[] = [], depth = 0): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   if(depth>10)return [{code:'subflow-cycle',message:'任务节点嵌套超过 10 层'}]
+  for (const node of graph.nodes) if (node.config.type === 'for-each') {
+    const message = windowLoopConfigError(node.config)
+    if (message) issues.push({ ...issue('window-loop-invalid', { nodeId: node.id }), message })
+  }
   for(const owner of graph.nodes)if(owner.config.type==='parallel-tasks')for(const task of owner.config.tasks)if(task.graph){
     const visible=[...externalNodes,...upstreamNodes(graph,owner.id)]
     const child={...task.graph,context:graph.context,webhook:graph.webhook}
-    const nested=[...validateGraph(child,subflows,visible,depth+1),...validatePublishConnections(child)]
+    const nested=[...validateGraph(child,subflows,visible,depth+1),...validatePublishConnections(child,subflows)]
     for(const problem of nested)issues.push({...problem,nodeId:owner.id,message:`任务「${task.name}」：${problem.message}`})
   }
   for (const node of graph.nodes) if (node.config.type === 'parallel-tasks') for (const message of parallelConfigErrors(node.config, graph, subflows)) issues.push({ ...issue('unknown-subflow', { nodeId: node.id }), message })
@@ -318,8 +325,19 @@ export function firstIssue(graph: WorkflowGraph, subflows: readonly WorkflowGrap
 }
 
 /** Publishing requires every possible exit to be connected and every node to be reachable. */
-export function validatePublishConnections(graph: WorkflowGraph): ValidationIssue[] {
+export function validatePublishConnections(graph: WorkflowGraph, subflows: readonly WorkflowGraph[] = []): ValidationIssue[] {
   const issues: ValidationIssue[] = []
+  const windowLoops = graph.nodes.filter(node => node.config.type === 'for-each' && node.config.windowExecution)
+  if (windowLoops.length) {
+    // The unexpanded graph can still be checked while a subflow bundle is loading.
+    let runnable = graph
+    try { if (subflows.length) runnable = expandSubflows(graph, subflows) }
+    catch { /* Subflow validation reports missing or invalid versions separately. */ }
+    for (const loop of windowLoops) {
+      try { windowLoopBody(runnable, loop.id) }
+      catch (error) { issues.push({ ...issue('window-loop-invalid', { nodeId: loop.id }), message: error instanceof Error ? error.message : String(error) }) }
+    }
+  }
   for (const node of graph.nodes) if (node.config.type === 'approval' && !validApprovalOutputName(approvalOutputName(node.config))) issues.push({ ...issue('declared-variable-empty', { nodeId: node.id }), message: '审核结果变量名无效：请使用英文字母、数字和下划线，且不能以数字开头或使用保留名称' })
   const nodeById = new Map(graph.nodes.map(node => [node.id, node]))
   const edgesBySource = new Map<string, WorkflowGraph['edges'][number][]>()
@@ -336,7 +354,9 @@ export function validatePublishConnections(graph: WorkflowGraph): ValidationIssu
   }
 
   const insideLoop = new Set<string>()
+  const insideWindowLoop = new Set<string>()
   for (const loop of graph.nodes.filter(node => node.type === 'for-each')) {
+    const inside = loop.config.type === 'for-each' && loop.config.windowExecution ? insideWindowLoop : insideLoop
     const body = (edgesBySource.get(loop.id) ?? []).find(edge => edge.sourcePort === 'body')?.targetNodeId
     const pending = body ? [body] : []
     const seen = new Set<string>()
@@ -346,11 +366,11 @@ export function validatePublishConnections(graph: WorkflowGraph): ValidationIssu
       seen.add(id)
       const node = nodeById.get(id)
       if (!node || node.type === 'continue-loop' || node.type === 'end') continue
-      insideLoop.add(id)
+      inside.add(id)
       for (const edge of edgesBySource.get(id) ?? []) pending.push(edge.targetNodeId)
     }
   }
-  for (const approval of graph.nodes.filter(node => node.config.type === 'approval' && node.config.executionMode !== 'blocking' && insideLoop.has(node.id))) {
+  for (const approval of graph.nodes.filter(node => node.config.type === 'approval' && node.config.executionMode !== 'blocking' && insideLoop.has(node.id) && !insideWindowLoop.has(node.id))) {
     for (const port of ['approved', 'rejected', 'timeout']) {
       const targetId = (edgesBySource.get(approval.id) ?? []).find(edge => edge.sourcePort === port)?.targetNodeId
       if (!targetId) continue
@@ -405,7 +425,7 @@ export function validatePublishConnections(graph: WorkflowGraph): ValidationIssu
 }
 
 export function firstPublishIssue(graph: WorkflowGraph, subflows: readonly WorkflowGraph[] = []): ValidationIssue | undefined {
-  return firstIssue(graph, subflows) ?? validatePublishConnections(graph)[0]
+  return firstIssue(graph, subflows) ?? validatePublishConnections(graph, subflows)[0]
 }
 
 /** Root workflows need an initial page for standalone execution; child flows may omit it. */

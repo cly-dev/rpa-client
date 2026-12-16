@@ -20,6 +20,7 @@ interface StudioApi {
   onApprovalRequest(callback: (prompt: ApprovalPrompt) => void): () => void
   respondApproval(id: string, decision: 'approved' | 'rejected', comment?: string, reviewResult?: import('../graph/approval-review.ts').ApprovalReviewResult): Promise<{ ok: true }>
   acknowledgeApprovalQueued(id: string, error?: string): Promise<{ ok: boolean }>
+  canRespondApproval(id: string): Promise<{ active: boolean }>
   canRunContinuation(): Promise<{ ready: boolean }>
   onPageEnvironment(callback: (environment: { url: string; title: string }) => void): () => void
   startPageRecording(url: string): Promise<{ initialUrl: string }>

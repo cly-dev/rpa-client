@@ -1,6 +1,7 @@
-import { NODE_TYPES, type JsonValue, type ListRowMatchedAction, type NodeConfig, type NodeType, type OutputVariableMode, type ValueBinding, type WorkflowGraph } from './types.ts'
+import { NODE_TYPES, type ForEachConfig, type JsonValue, type ListRowMatchedAction, type NodeConfig, type NodeType, type OutputVariableMode, type ValueBinding, type WorkflowGraph } from './types.ts'
 import { normalizeImageRecognitionMaxImages } from './image-recognition-limits.ts'
 import { normalizeNotificationNode } from './notification-node.ts'
+import { DEFAULT_WINDOW_LOOP } from './window-loop.ts'
 
 export type ParseResult = { readonly ok: true; readonly graph: WorkflowGraph } | { readonly ok: false; readonly error: string }
 
@@ -93,8 +94,28 @@ function parseConfig(type: NodeType, value: unknown, path: string, depth = 0): N
       return { type, selector: typeof value.selector === 'string' ? value.selector : '', timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : 60000, maxSizeMb: typeof value.maxSizeMb === 'number' ? value.maxSizeMb : 100, outputName: typeof value.outputName === 'string' ? value.outputName : 'downloadedFile', outputMode: parseOutputMode(value.outputMode), updateVariable: typeof value.updateVariable === 'string' ? value.updateVariable : '' }
     case 'api-request':
       return { type: 'api-request', url: typeof value.url === 'string' ? value.url : '', method: typeof value.method === 'string' ? value.method : 'GET', queryParams: Array.isArray(value.queryParams) ? value.queryParams.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.value === 'string').map(item => ({ name: item.name as string, value: item.value as string })) : [], headers: Array.isArray(value.headers) ? value.headers.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.value === 'string').map(item => ({ name: item.name as string, value: item.value as string })) : [], body: typeof value.body === 'string' ? value.body : '', bodyType: value.bodyType === 'multipart' || value.bodyType === 'binary' ? value.bodyType : undefined, file: value.file === undefined ? undefined : parseOptionalBinding(value.file, `${path}.file`, empty), formFields: Array.isArray(value.formFields) ? value.formFields.filter(isRecord).map((field, index) => ({ name: typeof field.name === 'string' ? field.name : '', type: field.type === 'file' ? 'file' as const : 'text' as const, value: parseOptionalBinding(field.value, `${path}.formFields[${index}].value`, empty) })) : undefined, responseType: value.responseType === 'text' ? 'text' : 'json', jsonPath: typeof value.jsonPath === 'string' ? value.jsonPath : '', outputName: typeof value.outputName === 'string' && value.outputName.trim() !== '' ? value.outputName : 'responseData', outputMode: parseOutputMode(value.outputMode), updateVariable: typeof value.updateVariable === 'string' ? value.updateVariable : '', rawOutputName: typeof value.rawOutputName === 'string' ? value.rawOutputName : 'rawResponseData', fields: Array.isArray(value.fields) ? value.fields.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.path === 'string').map(item => ({ name: item.name as string, path: item.path as string })) : [], timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : 15000 }
-    case 'for-each':
-      return { type: 'for-each', collection: parseOptionalBinding(value.collection, `${path}.collection`, empty), condition: typeof value.condition === 'string' ? value.condition : '', conditionClauses: Array.isArray(value.conditionClauses) ? value.conditionClauses as import('./types.ts').LoopConditionClause[] : undefined, conditionLogic: value.conditionLogic === 'or' ? 'or' : 'and', itemVar: typeof value.itemVar === 'string' ? value.itemVar : 'item', indexVar: typeof value.indexVar === 'string' ? value.indexVar : 'index', declaredVariables: Array.isArray(value.declaredVariables) ? value.declaredVariables.filter((item): item is string => typeof item === 'string') : [], maxItems: typeof value.maxItems === 'number' ? value.maxItems : 100, retryCount: typeof value.retryCount === 'number' ? value.retryCount : 2, onItemError: value.onItemError === 'stop' ? 'stop' : 'skip' }
+    case 'for-each': {
+      const windows = isRecord(value.windowExecution) ? value.windowExecution : undefined
+      const config: ForEachConfig = {
+        type: 'for-each',
+        collection: parseOptionalBinding(value.collection, `${path}.collection`, empty),
+        condition: typeof value.condition === 'string' ? value.condition : '',
+        conditionClauses: Array.isArray(value.conditionClauses) ? value.conditionClauses as import('./types.ts').LoopConditionClause[] : undefined,
+        conditionLogic: value.conditionLogic === 'or' ? 'or' : 'and',
+        itemVar: typeof value.itemVar === 'string' ? value.itemVar : 'item',
+        indexVar: typeof value.indexVar === 'string' ? value.indexVar : 'index',
+        declaredVariables: Array.isArray(value.declaredVariables) ? value.declaredVariables.filter((item): item is string => typeof item === 'string') : [],
+        maxItems: typeof value.maxItems === 'number' ? value.maxItems : 100,
+        retryCount: typeof value.retryCount === 'number' ? value.retryCount : 2,
+        onItemError: value.onItemError === 'stop' ? 'stop' : 'skip',
+      }
+      return windows ? { ...config, windowExecution: {
+        concurrency: typeof windows.concurrency === 'number' ? windows.concurrency : DEFAULT_WINDOW_LOOP.concurrency,
+        retryCount: typeof windows.retryCount === 'number' ? windows.retryCount : DEFAULT_WINDOW_LOOP.retryCount,
+        outputName: typeof windows.outputName === 'string' ? windows.outputName : DEFAULT_WINDOW_LOOP.outputName,
+        collectVariables: Array.isArray(windows.collectVariables) ? windows.collectVariables.filter((item): item is string => typeof item === 'string') : [],
+      } } : config
+    }
     case 'open-page':
       return { type: 'open-page', url: typeof value.url === 'string' ? value.url : '' }
     case 'click':

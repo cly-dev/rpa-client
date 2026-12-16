@@ -12,7 +12,7 @@ import { chromium } from 'playwright'
 import { ChatOpenAI } from '@langchain/openai'
 import { HumanMessage, SystemMessage } from '@langchain/core/messages'
 import { z } from 'zod'
-import type { BrowserDriver, ListRowOperationRequest, ListRowOperationResult, VisionImageInput, VisionRecognitionDecision } from './browser-run.ts'
+import type { BrowserDriver, ListRowOperationRequest, ListRowOperationResult, OpenLoopWindow, VisionImageInput, VisionRecognitionDecision } from './browser-run.ts'
 import { ApiResponseError } from './api-response-error.ts'
 import { downloadUploadFile } from './file-download.ts'
 import { browserExecutablePath, checkBrowserReadiness } from './browser-readiness.ts'
@@ -1221,6 +1221,7 @@ export function createHttpOnlyDriver(): BrowserDriver {
 export async function waitForBufferedPageResponse(
   responseBuffer: readonly BufferedPageResponse[],
   config: ApiResponseWaitOptions,
+  signal?: AbortSignal,
 ): Promise<{ data: JsonValue; url: string; method: string; status: number }> {
   const deadline = Date.now() + Math.max(100, config.timeoutMs)
   const matches = (item: BufferedPageResponse): boolean => {
@@ -1252,6 +1253,7 @@ export async function waitForBufferedPageResponse(
   let invalidJsonCount = 0
   let lastInvalid: BufferedPageResponse | undefined
   while (Date.now() < deadline) {
+    signal?.throwIfAborted()
     const item = responseBuffer.find(candidate => !seen.has(candidate.response) && matches(candidate))
     if (item !== undefined) {
       seen.add(item.response)
@@ -1276,7 +1278,7 @@ export async function waitForBufferedPageResponse(
   throw new Error(`等待接口响应超时：${config.urlPattern}`)
 }
 
-function createDriver(page: Page): BrowserDriver {
+function createDriver(page: Page, signal?: AbortSignal): BrowserDriver {
   const responseBuffer: BufferedPageResponse[] = []
   const activeRequests = new Set<import('playwright').Request>()
   let lastNetworkActivityAt = Date.now()
@@ -1511,20 +1513,20 @@ function createDriver(page: Page): BrowserDriver {
   return {
     async openPage(url: string, timeoutMs = 30_000): Promise<void> {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs })
-      await page.bringToFront()
+      if (signal === undefined) await page.bringToFront()
     },
     async waitForResponse(config): Promise<{ data: JsonValue; url: string; method: string; status: number }> {
-      return waitForBufferedPageResponse(responseBuffer, config)
+      return waitForBufferedPageResponse(responseBuffer, config, signal)
     },
-    downloadFile: async (selector, timeoutMs, maxBytes, signal) => {
+    downloadFile: async (selector, timeoutMs, maxBytes, downloadSignal = signal) => {
       const deadline = Date.now() + timeoutMs
       return capturePageFile(page, async () => {
         const remaining = (): number => Math.max(1, deadline - Date.now())
         const target = await resolveTargetLocator(page, selector, remaining())
         await target.click({ timeout: remaining() })
-      }, { timeoutMs, maxBytes, signal })
+      }, { timeoutMs, maxBytes, signal: downloadSignal })
     },
-    requestApi: config => requestApiDirect(config, page.url()),
+    requestApi: config => requestApiDirect({ ...config, signal: config.signal ?? signal }, page.url()),
     generateText,
     generateAgent,
     generateCondition,
@@ -2599,7 +2601,26 @@ function createPlaywrightSession(browser: Browser, context: BrowserContext, page
   let recordingEvents: RecordedPageEvent[] = []
   let recordingPanelPageListener: (() => void) | undefined
   return {
-    driver: createDriver(page),
+    driver: {
+      ...createDriver(page),
+      async prepareLoopWindows(): Promise<OpenLoopWindow> {
+        const storageState = await context.storageState({ indexedDB: true })
+        const viewport = page.viewportSize()
+        return async signal => {
+          signal.throwIfAborted()
+          const windowContext = await browser.newContext({ storageState, viewport })
+          try {
+            signal.throwIfAborted()
+            const windowPage = await windowContext.newPage()
+            signal.throwIfAborted()
+            return { driver: createDriver(windowPage, signal), close: () => windowContext.close() }
+          } catch (error) {
+            await windowContext.close().catch(() => undefined)
+            throw error
+          }
+        }
+      },
+    },
     isUsable(): boolean { return browser.isConnected() && !page.isClosed() },
     pickElement: (url?: string, mode?: ElementPickMode, options?: ElementPickOptions) => pickElement(page, url, mode, options),
     async startRecording(url: string, onEvent?: (event: RecordedPageEvent) => void, onCount?: (count: number) => void, onFinish?: () => void): Promise<string> {

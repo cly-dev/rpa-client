@@ -69,6 +69,7 @@ export function flowNodeRunGraph(graph: WorkflowGraph, targetId: string): Workfl
 export function isolatedNodeRunGraph(graph: WorkflowGraph, targetId: string): WorkflowGraph {
   const target = graph.nodes.find(node => node.id === targetId)
   if (target === undefined) return graph
+  if (target.config.type === 'for-each' && target.config.windowExecution) return forwardNodeRunGraph(graph, targetId)
   const isolated = { ...graph, entryNodeId: targetId, nodes: [target], edges: [] }
   return target.type === 'call-subflow' ? withTemporaryCallEnd(isolated, target) : isolated
 }

@@ -163,6 +163,9 @@ app.whenReady().then(() => {
     return { ok: true }
   })
   ipcMain.handle('workflow:continuation-ready', () => ({ ready: activeRuns.size === 0 && !browserGate.isBusy() }))
+  ipcMain.handle('workflow:approval-active', (event, id: unknown) => ({
+    active: typeof id === 'string' && pendingApprovals.get(id)?.senderId === event.sender.id,
+  }))
   ipcMain.handle('workflow:approval-respond', (_event, raw: unknown) => {
     const value = typeof raw === 'object' && raw !== null ? raw as { id?: unknown; decision?: unknown; comment?: unknown; reviewResult?: unknown } : {}
     if (typeof value.id !== 'string' || (value.decision !== 'approved' && value.decision !== 'rejected')) throw new Error('审批结果无效')
@@ -282,6 +285,10 @@ app.whenReady().then(() => {
     }
     const lazy = createLazyBrowserDriver(createHttpOnlyDriver(), async () => {
       const opened = await openPlaywrightSession({ headless, packaged: app.isPackaged })
+      if (runController?.signal.aborted) {
+        await opened.close().catch(() => undefined)
+        throwIfCancelled()
+      }
       session = opened
       return opened
     }, reuseCurrentPage ? session : undefined, runController?.signal)
@@ -298,6 +305,45 @@ app.whenReady().then(() => {
       })
     }
     const sender = event.sender
+    const assertApprovalAvailable = (): void => {
+      throwIfCancelled()
+      if (sender.isDestroyed()) throw new Error('审批窗口已关闭')
+    }
+    const waitForDecision = (prompt: ApprovalPrompt): Promise<ApprovalDecision> => new Promise((resolve, reject) => {
+      assertApprovalAvailable()
+      const timeoutMs = prompt.timeoutAt === undefined ? 30 * 60_000 : Math.max(1, new Date(prompt.timeoutAt).getTime() - Date.now())
+      const timer = setTimeout(() => {
+        pendingApprovals.delete(prompt.id)
+        resolve({ decision: 'timeout', comment: '', approverId: deviceId, approverName: deviceName, decidedAt: new Date().toISOString() })
+      }, timeoutMs)
+      pendingApprovals.set(prompt.id, { prompt, resolve, reject, timer, senderId: sender.id, runId })
+    })
+    const waitForApprovalSaved = (id: string): Promise<void> => new Promise((resolve, reject) => {
+      assertApprovalAvailable()
+      const timer = setTimeout(() => { pendingApprovalQueues.delete(id); reject(new Error('创建审批单超时')) }, 30_000)
+      pendingApprovalQueues.set(id, { resolve, reject, timer, senderId: sender.id, runId })
+    })
+    const registerWindowApproval = async (prompt: ApprovalPrompt): Promise<{ decision: Promise<ApprovalDecision> }> => {
+      assertApprovalAvailable()
+      const decision = waitForDecision(prompt)
+      void decision.catch(() => undefined)
+      const saved = executionId === undefined ? undefined : waitForApprovalSaved(prompt.id)
+      const windowIteration = prompt.windowIteration
+      sender.send('workflow:approval-request', windowIteration === undefined ? prompt : {
+        ...prompt, windowIteration: { ...windowIteration, persisted: executionId !== undefined },
+      })
+      try { await saved }
+      catch (error) {
+        const pending = pendingApprovals.get(prompt.id)
+        if (pending) {
+          clearTimeout(pending.timer)
+          pendingApprovals.delete(prompt.id)
+          pending.reject(error instanceof Error ? error : new Error(String(error)))
+        }
+        throw error
+      }
+      return { decision }
+    }
     try {
       const result = await runBrowser(graph, driver, {
         onUpdate: state => {
@@ -305,25 +351,21 @@ app.whenReady().then(() => {
           if (!sender.isDestroyed()) sender.send('workflow:run-update', { runId, state })
         },
         wait,
-        requestApproval: (prompt: ApprovalPrompt) => new Promise<ApprovalDecision>((resolve, reject) => {
-          try { throwIfCancelled() } catch (error) { reject(error); return }
-          if (sender.isDestroyed()) { reject(new Error('审批窗口已关闭')); return }
-          const timeoutMs = prompt.timeoutAt === undefined ? 30 * 60_000 : Math.max(1, new Date(prompt.timeoutAt).getTime() - Date.now())
-          const timer = setTimeout(() => {
-            pendingApprovals.delete(prompt.id)
-            resolve({ decision: 'timeout', comment: '', approverId: deviceId, approverName: deviceName, decidedAt: new Date().toISOString() })
-          }, timeoutMs)
-          pendingApprovals.set(prompt.id, { prompt, resolve, reject, timer, senderId: sender.id, runId })
+        requestApproval: async prompt => {
+          if (prompt.windowIteration) return (await registerWindowApproval(prompt)).decision
+          assertApprovalAvailable()
+          const decision = waitForDecision(prompt)
           sender.send('workflow:approval-request', prompt)
-        }),
-        queueApproval: (prompt: ApprovalPrompt) => new Promise<void>((resolve, reject) => {
-          try { throwIfCancelled() } catch (error) { reject(error); return }
-          if (sender.isDestroyed()) { reject(new Error('审批窗口已关闭')); return }
-          const timer = setTimeout(() => { pendingApprovalQueues.delete(prompt.id); reject(new Error('创建审批单超时')) }, 30_000)
-          pendingApprovalQueues.set(prompt.id, { resolve, reject, timer, senderId: sender.id, runId })
+          return decision
+        },
+        registerWindowApproval,
+        queueApproval: async prompt => {
+          assertApprovalAvailable()
+          const saved = waitForApprovalSaved(prompt.id)
           sender.send('workflow:approval-request', prompt)
-        }),
-      }, { executionId, inputs, variables, outputs, subflows, allowExistingPage: reuseCurrentPage, stopAfterNodeId: typeof payload.stopAfterNodeId === 'string' ? payload.stopAfterNodeId : undefined, resumeApproval })
+          await saved
+        },
+      }, { executionId, inputs, variables, outputs, subflows, signal: runController?.signal, allowExistingPage: reuseCurrentPage, stopAfterNodeId: typeof payload.stopAfterNodeId === 'string' ? payload.stopAfterNodeId : undefined, resumeApproval })
       const runSession = lazy.getSession()
       if (headless && payload.openDebugBrowserOnPageActionFailure === true && failedAtPageAction(result)) {
         if (runSession === undefined || !runSession.isUsable()) {

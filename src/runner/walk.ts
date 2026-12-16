@@ -59,6 +59,17 @@ export interface RunLogLine {
   readonly notificationValues?: Readonly<Record<string, JsonValue>>
 }
 
+export interface WindowLoopProgress {
+  readonly nodeName: string
+  readonly total: number
+  readonly pending: number
+  readonly running: number
+  readonly waitingApproval: number
+  readonly succeeded: number
+  readonly failed: number
+  readonly skipped: number
+}
+
 export interface RunState {
   readonly status: 'running' | 'waiting-approval' | 'succeeded' | 'failed'
   readonly currentNodeId?: string
@@ -68,6 +79,8 @@ export interface RunState {
   readonly variables?: Readonly<Record<string, JsonValue>>
   readonly page?: { readonly url: string; readonly title?: string }
   readonly debugBrowser?: { readonly opened: boolean; readonly message?: string }
+  readonly windowLoops?: Readonly<Record<string, WindowLoopProgress>>
+  readonly suspendedApproval?: ApprovalPrompt
   readonly logs: readonly RunLogLine[]
 }
 
@@ -75,6 +88,7 @@ export interface RunHandlers {
   onUpdate(state: RunState): void
   wait(ms: number): Promise<void>
   requestApproval?(prompt: ApprovalPrompt): Promise<ApprovalDecision>
+  registerWindowApproval?(prompt: ApprovalPrompt): Promise<{ readonly decision: Promise<ApprovalDecision> }>
   queueApproval?(prompt: ApprovalPrompt, loopNodeId: string, outputs: Readonly<Record<string, NodeOutputs>>): Promise<void>
 }
 
@@ -87,13 +101,14 @@ export interface StepResult {
   readonly halt?: 'succeeded' | 'failed'
   readonly status?: NodeRunStatus
   readonly approval?: ApprovalPrompt
+  readonly stopWorkflow?: boolean
 }
 
 export async function walkGraph(
   graph: WorkflowGraph,
   handlers: RunHandlers,
   step: (node: WorkflowNode, outputs: Readonly<Record<string, NodeOutputs>>) => Promise<StepResult>,
-  options: { readonly stopAfterNodeId?: string; readonly startAtNodeId?: string; readonly initialOutputs?: Readonly<Record<string, NodeOutputs>>; readonly resumeContinuation?: boolean; readonly deferApprovals?: boolean } = {},
+  options: { readonly stopAfterNodeId?: string; readonly startAtNodeId?: string; readonly initialOutputs?: Readonly<Record<string, NodeOutputs>>; readonly resumeContinuation?: boolean; readonly deferApprovals?: boolean; readonly finishIteration?: boolean; readonly suspendWindowApproval?: boolean; readonly keepPageForApprovals?: ReadonlySet<string> } = {},
 ): Promise<RunState> {
   const nodes: Record<string, NodeRunStatus> = Object.fromEntries(graph.nodes.map(node => [node.id, 'pending' as const]))
   const outputs: Record<string, NodeOutputs> = { ...options.initialOutputs }
@@ -104,8 +119,8 @@ export async function walkGraph(
   const activeLoopIds: string[] = []
   const notified = new Set<string>()
 
-  const emit = (status: RunState['status'], currentNodeId?: string): RunState => {
-    const state = { status, currentNodeId, nodes: { ...nodes }, outputs: { ...outputs }, logs }
+  const emit = (status: RunState['status'], currentNodeId?: string, suspendedApproval?: ApprovalPrompt): RunState => {
+    const state = { status, currentNodeId, nodes: { ...nodes }, outputs: { ...outputs }, logs, ...(suspendedApproval ? { suspendedApproval } : {}) }
     handlers.onUpdate(state)
     return state
   }
@@ -197,6 +212,12 @@ export async function walkGraph(
     try {
       result = await step(node, outputs)
       if (result.approval !== undefined) {
+        const retainPage = options.keepPageForApprovals?.has(node.id) === true
+        if (options.suspendWindowApproval && !retainPage && node.config.type === 'approval' && node.config.executionMode !== 'blocking') {
+          nodes[node.id] = 'waiting-user'
+          log(node.id, node.name, result.message)
+          return emit('waiting-approval', node.id, result.approval)
+        }
         const activeLoopId = activeLoopIds.at(-1)
         if (options.deferApprovals && activeLoopId && node.config.type === 'approval' && node.config.executionMode !== 'blocking') {
           if (!handlers.queueApproval) throw new Error('当前执行环境不支持循环内异步审批')
@@ -209,6 +230,7 @@ export async function walkGraph(
         }
         if (handlers.requestApproval === undefined) throw new Error('当前执行环境不支持人工审批')
         log(node.id, node.name, result.message)
+        if (retainPage) log(node.id, node.name, '审批后需要继续操作当前页面，本轮保留窗口')
         nodes[node.id] = 'waiting-user'
         emit('waiting-approval', node.id)
         const decision = await handlers.requestApproval(result.approval)
@@ -243,13 +265,13 @@ export async function walkGraph(
     const failed = result.halt === 'failed' || nodes[node.id] === 'failed' || nodes[node.id] === 'waiting-user'
     log(node.id, node.name, `执行耗时：${Date.now() - startedAt}ms；状态：${nodes[node.id]}`, nodes[node.id] === 'succeeded' && !failed ? notifyOnce(node, 'node.succeeded') : undefined)
     if (failed) {
-      log(node.id, node.name, `节点「${node.name}」(${node.type})执行失败：${result.message}`, notifyOnce(node, 'node.failed'))
+      log(node.id, node.name, `节点「${node.name}」(${node.type})执行失败：${result.message}`, result.stopWorkflow ? undefined : notifyOnce(node, 'node.failed'))
       logLoopItemFailure(node, result.message)
     }
     if (result.halt !== undefined) {
       const activeLoopId = activeLoopIds.at(-1)
       const loop = activeLoopId === undefined ? undefined : graph.nodes.find(item => item.id === activeLoopId)
-      if (result.halt === 'failed' && loop?.config.type === 'for-each' && loop.config.onItemError === 'skip') {
+      if (!result.stopWorkflow && result.halt === 'failed' && loop?.config.type === 'for-each' && loop.config.onItemError === 'skip') {
         failEnclosingCalls(node, result.message, loop.id)
         log(node.id, node.name, '当前循环项失败，已跳过并继续下一项')
         current = loop
@@ -272,6 +294,7 @@ export async function walkGraph(
     }
 
     if (node.type === 'continue-loop') {
+      if (options.finishIteration) return emit('succeeded', node.id)
       if (options.resumeContinuation && activeLoopIds.length === 0) {
         log(node.id, node.name, '审批分支已完成当前轮续跑')
         return emit('succeeded', node.id)

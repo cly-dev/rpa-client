@@ -2,12 +2,13 @@ import { taskOutputMappings } from '@graph/parallel-tasks.ts'
 import { approvalOutputName } from '../graph/approval-outputs.ts'
 import { reviewOutputs } from '../graph/approval-review.ts'
 import { NODE_CATALOG } from '@graph/catalog.ts'
-import type { ElementLocator, NodeOutputs, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
+import type { ElementLocator, JsonValue, NodeOutputs, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import { asText, resolveBinding, walkJsonPath, walkPath } from './bindings.ts'
 import { walkGraph, type RunHandlers, type RunState, type StepResult } from './walk.ts'
 import { expandSubflows } from '@graph/expand-subflows.ts'
-import { missingStartUrl } from '@graph/validate.ts'
-import { workflowNeedsBrowser } from './page-requirement.ts'
+import { workflowNeedsStartUrl } from './page-requirement.ts'
+import { initialContextValues } from './context.ts'
+import { windowLoopBody, windowLoopConfigError } from '@graph/window-loop.ts'
 import { findSwitchCaseIndex } from '@graph/switch-cases.ts'
 import { loopIterationTotal } from './loop.ts'
 
@@ -137,9 +138,41 @@ function dryStep(
  */
 export async function runDry(graph: WorkflowGraph, handlers: RunHandlers, subflows: readonly WorkflowGraph[] = []): Promise<RunState> {
   const expanded = expandSubflows(graph, subflows)
-  if (workflowNeedsBrowser([expanded]) && missingStartUrl(graph) && !expanded.nodes.some(node => node.id !== graph.entryNodeId && node.config.type === 'start' && node.config.url.trim() !== '')) {
+  if (workflowNeedsStartUrl([expanded])) {
     throw new Error('流程和子流程都没有配置开始 URL；请在开始节点填写一个初始地址')
   }
   const loops = new Map<string, { index: number; total: number }>()
-  return walkGraph(expanded, handlers, async (node, outputs) => dryStep(node, outputs, loops))
+  return walkGraph(expanded, handlers, async (node, outputs) => {
+    if (node.config.type !== 'for-each' || !node.config.windowExecution) return dryStep(node, outputs, loops)
+    const config = node.config
+    const windows = node.config.windowExecution
+    const error = windowLoopConfigError(config)
+    if (error) throw new Error(error)
+    const body = windowLoopBody(expanded, node.id)
+    const variables = Object.assign(initialContextValues(expanded.context?.variables), ...Object.values(outputs))
+    const binding = config.collection
+    const value = binding.kind === 'variable' ? walkJsonPath(variables, binding.name)
+      : binding.kind === 'workflow-input' ? initialContextValues(expanded.context?.inputs)[binding.name]
+      : resolveBinding(outputs, binding)
+    const items = Array.isArray(value) ? value.slice(0, config.maxItems) : []
+    const results: JsonValue[] = []
+    const logs: string[] = []
+    let failed = 0
+    for (const [index, item] of items.entries()) {
+      const itemOutputs = { item, index, [config.itemVar || 'item']: item, [config.indexVar || 'index']: index, ...Object.fromEntries((config.declaredVariables ?? []).map(name => [name, walkJsonPath(item, name)])) }
+      const initialOutputs = { ...outputs, [node.id]: itemOutputs }
+      const state = await walkGraph(body, { wait: handlers.wait, onUpdate: () => undefined }, async (step, current) => dryStep(step, current, loops), { initialOutputs, finishIteration: true })
+      const status = state.status === 'succeeded' ? 'succeeded' : 'failed'
+      const iterationValues = Object.assign({}, variables, { currentItem: item, currentIndex: index }, ...Object.values(state.outputs))
+      results.push({ index, status, attempts: 1, outputs: Object.fromEntries(windows.collectVariables.map(path => [path, walkJsonPath(iterationValues, path)])) })
+      logs.push(...state.logs.map(line => `第 ${index + 1} 轮 / ${line.nodeName}：${line.message}`))
+      if (status === 'failed') failed += 1
+      if (status === 'failed' && config.onItemError === 'stop') break
+    }
+    const succeeded = results.length - failed
+    for (let index = results.length; index < items.length; index += 1) results.push({ index, status: 'skipped', attempts: 0, outputs: {} })
+    const outcome = failed > 0 && config.onItemError === 'stop' ? { halt: 'failed' as const } : { branch: 'done' }
+    return { ...outcome, message: `多窗口循环试运行：模拟 ${items.length} 项，并发上限 ${windows.concurrency}`, logs,
+      outputs: { [windows.outputName]: results, successCount: succeeded, failureCount: failed } }
+  })
 }

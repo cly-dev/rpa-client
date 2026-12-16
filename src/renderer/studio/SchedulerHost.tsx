@@ -63,7 +63,7 @@ export function SchedulerHost(): ReactNode {
       void sync()
     })
     const stopApprovals = studio.onApprovalRequest(prompt => {
-      if (!isScheduledExecutionActive(prompt.executionId)) return
+      if (prompt.windowIteration || !isScheduledExecutionActive(prompt.executionId)) return
       void (async () => {
         try {
           const device = await studio.getDeviceInfo()
