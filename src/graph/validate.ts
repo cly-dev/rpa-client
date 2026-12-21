@@ -100,7 +100,7 @@ function bindingOk(graph: WorkflowGraph, binding: ValueBinding): boolean {
 }
 
 function dataOutputNames(node: WorkflowGraph['nodes'][number]): string[] {
-  return nodeOutputDefinitions(node).flatMap(item => [item.name, ...(item.aliases ?? [])])
+  return nodeOutputDefinitions(node).filter(item => !item.overwrite).flatMap(item => [item.name, ...(item.aliases ?? [])])
 }
 
 /**

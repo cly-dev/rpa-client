@@ -1,3 +1,4 @@
+import { ExecutionLogMessage } from './ExecutionLogMessage.tsx'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { firstIssue } from "@graph/validate.ts";
 import type {
@@ -1552,7 +1553,7 @@ export function ExecutionCenter({
                   <article key={event.sequence} className={`is-${executionEventTone(event.message)}`}>
                     <time>{new Date(event.at).toLocaleTimeString()}</time>
                     <strong>{event.nodeName}</strong>
-                    <p>{event.message}</p>
+                    <p><ExecutionLogMessage message={event.message} /></p>
                   </article>
                 ))
               )}

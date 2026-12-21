@@ -1,10 +1,13 @@
 import { workflowFiles } from '@runner/workflow-files.ts'
 import { join } from 'node:path'
+import { open } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { isTimeoutScreenshotName } from '../shared/timeout-screenshot.ts'
 import { createHash } from 'node:crypto'
 import { hostname } from 'node:os'
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { parseWorkflow } from '@graph/parse.ts'
-import { RPA_SERVICE_URL, ServiceAuthExpiredError, loadServiceLlmConfigs, withServiceLlms } from '@graph/service-llms.ts'
+import { RPA_SERVICE_URL, ServiceAuthExpiredError, clearServiceLlmConfigCache, loadServiceLlmConfigs, withServiceLlms } from '@graph/service-llms.ts'
 import { approvalReviewResult, approvalReviewFromPrompt, readReviewResult } from '../graph/approval-review.ts'
 import type { ApprovalDecision, ApprovalPrompt, JsonValue, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import { runBrowser, type BrowserRunOptions } from '@runner/browser-run.ts'
@@ -69,7 +72,7 @@ app.whenReady().then(() => {
   app.once('before-quit', () => clearInterval(fileMaintenance))
   const serviceTokens = new WeakMap<object, string>()
   ipcMain.handle('auth:set-token', (event, raw: unknown) => {
-    if (raw === undefined) { serviceTokens.delete(event.sender); return { ok: true } }
+    if (raw === undefined) { serviceTokens.delete(event.sender); clearServiceLlmConfigCache(); return { ok: true } }
     if (typeof raw !== 'string' || !/^[^.]+\.[^.]+\.[^.]+$/.test(raw)) throw new Error('登录会话无效')
     serviceTokens.set(event.sender, raw)
     return { ok: true }
@@ -81,6 +84,7 @@ app.whenReady().then(() => {
     catch (error) {
       if (error instanceof ServiceAuthExpiredError) {
         if (serviceTokens.get(event.sender) === token) serviceTokens.delete(event.sender)
+        clearServiceLlmConfigCache()
         if (!event.sender.isDestroyed()) event.sender.send('auth:expired', token)
       }
       throw error
@@ -179,6 +183,18 @@ app.whenReady().then(() => {
     pendingApprovals.delete(value.id)
     pending.resolve({ reviewResult, decision: value.decision, comment: typeof value.comment === 'string' ? value.comment : '', approverId: deviceId, approverName: deviceName, decidedAt: new Date().toISOString() })
     return { ok: true }
+  })
+  const screenshotDirectory = join(app.getPath('userData'), 'diagnostics', 'page-timeouts')
+  ipcMain.handle('diagnostics:preview-screenshot', async (_event, name: unknown) => {
+    if (!isTimeoutScreenshotName(name)) throw new Error('截图标识无效')
+    const file = await open(join(screenshotDirectory, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    try {
+      const stat = await file.stat()
+      if (!stat.isFile() || stat.size > 32 * 1024 * 1024) throw new Error('截图无法预览')
+      const png = await file.readFile()
+      if (!png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new Error('截图格式无效')
+      return `data:image/png;base64,${png.toString('base64')}`
+    } finally { await file.close() }
   })
   ipcMain.handle('device:info', () => ({ deviceId, deviceName, clientVersion: app.getVersion() }))
   ipcMain.handle('system:browser-readiness', () => checkBrowserReadiness(app.isPackaged))
@@ -284,7 +300,10 @@ app.whenReady().then(() => {
       await closeCurrentSession()
     }
     const lazy = createLazyBrowserDriver(createHttpOnlyDriver(), async () => {
-      const opened = await openPlaywrightSession({ headless, packaged: app.isPackaged })
+      const opened = await openPlaywrightSession({
+        headless, packaged: app.isPackaged,
+        diagnosticDirectory: headless ? screenshotDirectory : undefined,
+      })
       if (runController?.signal.aborted) {
         await opened.close().catch(() => undefined)
         throwIfCancelled()

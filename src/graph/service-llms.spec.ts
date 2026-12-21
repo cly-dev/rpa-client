@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorkflowGraph, WorkflowLlmConfig } from './types.ts'
-import { ServiceAuthExpiredError, loadServiceLlmConfigs, withServiceLlms } from './service-llms.ts'
+import { ServiceAuthExpiredError, clearServiceLlmConfigCache, loadServiceLlmConfigs, withServiceLlms } from './service-llms.ts'
 
 const config: WorkflowLlmConfig = {
   id: 'model/one', name: '服务端模型', enabled: true, model: 'test-model',
@@ -8,7 +8,7 @@ const config: WorkflowLlmConfig = {
   apiKey: '******', maxTokens: 100,
 }
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { clearServiceLlmConfigCache(); vi.unstubAllGlobals() })
 
 describe('service AI configs', () => {
   it('loads all pages with the current service JWT', async () => {
@@ -19,6 +19,8 @@ describe('service AI configs', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(fetchMock.mock.calls[1]?.[0]).toContain('page=2')
     expect(fetchMock.mock.calls[0]?.[1]?.headers.Authorization).toBe('Bearer header.payload.signature')
+    expect((await loadServiceLlmConfigs('http://127.0.0.1:3000/api/v1', 'header.payload.signature')).map(item => item.id)).toEqual(['model/one', 'model-two'])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('reports an expired session to the Electron caller', async () => {

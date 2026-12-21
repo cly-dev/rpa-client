@@ -268,6 +268,7 @@ describe('runBrowser', () => {
     const state = await runBrowser(graph, driver, { onUpdate() {}, wait: async () => {} })
     expect(state.status).toBe('succeeded')
     expect(calls).toContain('upload:input[type=file]=https://images.example.com/product.png?signature=secret')
+    expect(state.logs.some(log => log.message.includes('https://images.example.com/product.png?signature=******'))).toBe(true)
     expect(state.logs.some(log => log.message.includes('signature=secret'))).toBe(false)
   })
 

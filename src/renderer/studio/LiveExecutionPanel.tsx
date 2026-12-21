@@ -1,3 +1,4 @@
+import { ExecutionLogMessage } from './ExecutionLogMessage.tsx'
 import { ParallelTaskProgress, WindowLoopProgress } from './ParallelTaskProgress.tsx'
 import { useState, type ReactNode } from 'react'
 import type { DryRunState } from '@runner/dry-run.ts'
@@ -62,7 +63,7 @@ export function LiveExecutionPanel({ record, state, events, error, onOpenDetail,
         {visibleEvents.map(event => <li key={event.sequence} className={`is-${executionEventTone(event.message)}`}>
           <time dateTime={new Date(event.at).toISOString()}>{new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
           <strong title={event.nodeName || '流程'}>{event.nodeName || '流程'}</strong>
-          <span>{event.message}</span>
+          <span><ExecutionLogMessage message={event.message} /></span>
         </li>)}
       </ol>}
     </section>

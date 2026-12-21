@@ -10,6 +10,7 @@ export interface NodeOutputDefinition {
   readonly label: string
   readonly type: string
   readonly variableName?: string
+  readonly overwrite?: boolean
   readonly declared?: boolean
   readonly aliases?: readonly string[]
 }
@@ -19,12 +20,12 @@ const unique = (names: readonly (string | undefined)[]): string[] => [...new Set
 export function nodeOutputDefinitions(node: WorkflowNode): NodeOutputDefinition[] {
   const c = node.config
   const result: NodeOutputDefinition[] = []
-  const output = (name: string | undefined, label: string, type = 'any', variableName = name, declared = false): void => {
-    if (name?.trim()) result.push({ name, label, type, variableName: variableName?.trim(), declared })
+  const output = (name: string | undefined, label: string, type = 'any', variableName = name, declared = false, overwrite = false): void => {
+    if (name?.trim()) result.push({ name, label, type, variableName: variableName?.trim(), declared, ...(overwrite ? { overwrite: true } : {}) })
   }
   const primary = (name: string, label: string, type: string): void => {
     const target = 'outputMode' in c && (c.outputMode === 'declare' || c.outputMode === 'update') && c.updateVariable?.trim() ? c.updateVariable : name
-    output(name, label, type, target, 'outputMode' in c && c.outputMode === 'declare')
+    output(name, label, type, target, 'outputMode' in c && c.outputMode === 'declare', 'outputMode' in c && c.outputMode === 'update')
   }
   if (c.type === 'parallel-tasks') {
     output(c.outputName, '并行任务结果', 'object')
@@ -41,7 +42,7 @@ export function nodeOutputDefinitions(node: WorkflowNode): NodeOutputDefinition[
   else if (c.type === 'agent' || c.type === 'code') {
     for (const item of c.outputs ?? []) {
       const target = (item.outputMode === 'declare' || item.outputMode === 'update') && item.updateVariable?.trim() ? item.updateVariable : item.name
-      output(item.name, 'description' in item && typeof item.description === 'string' ? item.description || 'AI 结果' : '代码结果', item.valueType || 'any', target, item.outputMode === 'declare')
+      output(item.name, 'description' in item && typeof item.description === 'string' ? item.description || 'AI 结果' : '代码结果', item.valueType || 'any', target, item.outputMode === 'declare', item.outputMode === 'update')
     }
     if (c.type === 'code' && result.length === 0) primary(c.outputName || 'result', '代码结果', 'object')
   } else if (c.type === 'api-request' || c.type === 'api-listen') {
@@ -52,7 +53,7 @@ export function nodeOutputDefinitions(node: WorkflowNode): NodeOutputDefinition[
   } else if (c.type === 'page-action') {
     for (const step of c.steps) if (step.type === 'extract') {
       const target = (step.outputMode === 'declare' || step.outputMode === 'update') && step.updateVariable?.trim() ? step.updateVariable : step.outputName
-      output(step.outputName || 'text', '抽取结果', step.ai?.enabled ? 'array' : 'string', target, step.outputMode === 'declare')
+      output(step.outputName || 'text', '抽取结果', step.ai?.enabled ? 'array' : 'string', target, step.outputMode === 'declare', step.outputMode === 'update')
     }
   } else if (c.type === 'for-each') {
     output('item', '当前项'); output('index', '当前索引', 'number')

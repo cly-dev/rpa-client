@@ -1,6 +1,8 @@
 import { isVisionImageLimitError } from './vision-image-preparation.ts'
 import { openAsBlob } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { workflowFiles } from './workflow-files.ts'
 import { capturePageFile } from './page-file-download.ts'
 import { typeRichContent } from './rich-input.ts'
@@ -15,6 +17,7 @@ import { z } from 'zod'
 import type { BrowserDriver, ListRowOperationRequest, ListRowOperationResult, OpenLoopWindow, VisionImageInput, VisionRecognitionDecision } from './browser-run.ts'
 import { ApiResponseError } from './api-response-error.ts'
 import { downloadUploadFile } from './file-download.ts'
+import { redactLogUrl } from './log-url.ts'
 import { browserExecutablePath, checkBrowserReadiness } from './browser-readiness.ts'
 import { listRowValuesMatch } from './list-row-match.ts'
 import type { RecordedPageEvent } from './recording.ts'
@@ -1278,7 +1281,7 @@ export async function waitForBufferedPageResponse(
   throw new Error(`等待接口响应超时：${config.urlPattern}`)
 }
 
-function createDriver(page: Page, signal?: AbortSignal): BrowserDriver {
+function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: string): BrowserDriver {
   const responseBuffer: BufferedPageResponse[] = []
   const activeRequests = new Set<import('playwright').Request>()
   let lastNetworkActivityAt = Date.now()
@@ -1462,7 +1465,7 @@ function createDriver(page: Page, signal?: AbortSignal): BrowserDriver {
           const actionValue = action.applyTo === 'first' && occurrence > 0 && action.remainingValue !== undefined
             ? item.remainingActionValues?.[actionIndex] ?? ''
             : item.actionValues[actionIndex] ?? ''
-          trace(`目标数据第 ${item.index + 1} 条 → 页面第 ${current.index + 1} 行：执行操作 ${actionIndex + 1}/${request.actions.length} ${action.type}（${action.selector || '当前行'}）${action.type === 'type' ? `，输入长度 ${actionValue.length}，方式=${action.inputMode}` : action.type === 'select' ? `，选项=${preview(actionValue, 60)}` : action.type === 'upload' ? '，上传行数据对应的图片' : ''}`)
+          trace(`目标数据第 ${item.index + 1} 条 → 页面第 ${current.index + 1} 行：执行操作 ${actionIndex + 1}/${request.actions.length} ${action.type}（${action.selector || '当前行'}）${action.type === 'type' ? `，输入长度 ${actionValue.length}，方式=${action.inputMode}` : action.type === 'select' ? `，选项=${preview(actionValue, 60)}` : action.type === 'upload' ? `，上传行数据对应的图片：${redactLogUrl(actionValue)}` : ''}`)
           if (action.type === 'type') await typeIntoLocator(target, actionValue, request.timeoutMs, action.inputMode)
           else if (action.type === 'select') await target.selectOption(actionValue, { timeout: request.timeoutMs })
           else if (action.type === 'upload') {
@@ -1511,6 +1514,19 @@ function createDriver(page: Page, signal?: AbortSignal): BrowserDriver {
     return { totalPageRows: initialRows.length, targetDataCount: request.items.length, matchedCount, updatedCount, deletedCount, finalPageRows: finalRows.length, missingItems, duplicateItems, deletedKeys }
   }
   return {
+    captureTimeoutScreenshot: diagnosticDirectory ? async () => {
+      const path = join(diagnosticDirectory, `${Date.now()}-${randomUUID()}.png`)
+      const image = await page.screenshot({
+        type: 'png', timeout: 3000,
+        mask: page.frames().map(frame => frame.locator('input[type="password"], input[autocomplete="username"], input[type="email"], input[id*="username" i]')),
+      })
+      await mkdir(diagnosticDirectory, { recursive: true, mode: 0o700 })
+      await writeFile(path, image, { flag: 'wx', mode: 0o600 })
+      return path
+    } : undefined,
+    async reloadPage(timeoutMs): Promise<void> {
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: timeoutMs })
+    },
     async openPage(url: string, timeoutMs = 30_000): Promise<void> {
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs })
       if (signal === undefined) await page.bringToFront()
@@ -2596,13 +2612,13 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
   }
 }
 
-function createPlaywrightSession(browser: Browser, context: BrowserContext, page: Page, executablePath: string): PlaywrightSession {
+function createPlaywrightSession(browser: Browser, context: BrowserContext, page: Page, executablePath: string, diagnosticDirectory?: string): PlaywrightSession {
   let recordingActive = false
   let recordingEvents: RecordedPageEvent[] = []
   let recordingPanelPageListener: (() => void) | undefined
   return {
     driver: {
-      ...createDriver(page),
+      ...createDriver(page, undefined, diagnosticDirectory),
       async prepareLoopWindows(): Promise<OpenLoopWindow> {
         const storageState = await context.storageState({ indexedDB: true })
         const viewport = page.viewportSize()
@@ -2613,7 +2629,7 @@ function createPlaywrightSession(browser: Browser, context: BrowserContext, page
             signal.throwIfAborted()
             const windowPage = await windowContext.newPage()
             signal.throwIfAborted()
-            return { driver: createDriver(windowPage, signal), close: () => windowContext.close() }
+            return { driver: createDriver(windowPage, signal, diagnosticDirectory), close: () => windowContext.close() }
           } catch (error) {
             await windowContext.close().catch(() => undefined)
             throw error
@@ -2910,7 +2926,7 @@ function createPlaywrightSession(browser: Browser, context: BrowserContext, page
 }
 
 /** Launch Chromium for one live run. */
-export async function openPlaywrightSession(options: { headless?: boolean; packaged?: boolean } = {}): Promise<PlaywrightSession> {
+export async function openPlaywrightSession(options: { headless?: boolean; packaged?: boolean; diagnosticDirectory?: string } = {}): Promise<PlaywrightSession> {
   const readiness = await checkBrowserReadiness(options.packaged)
   if (!readiness.available) throw new Error(readiness.message)
   const executablePath = browserExecutablePath(options.packaged)
@@ -2928,5 +2944,5 @@ export async function openPlaywrightSession(options: { headless?: boolean; packa
   }
   const context: BrowserContext = await browser.newContext()
   const page = await context.newPage()
-  return createPlaywrightSession(browser, context, page, executablePath)
+  return createPlaywrightSession(browser, context, page, executablePath, options.headless ? options.diagnosticDirectory : undefined)
 }

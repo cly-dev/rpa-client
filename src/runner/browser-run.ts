@@ -3,6 +3,7 @@ import { executeParallelTasks } from './parallel-tasks.ts'
 import { NODE_CATALOG, newId } from '@graph/catalog.ts'
 import { approvalOutputName } from '../graph/approval-outputs.ts'
 import { FileDownloadError } from './file-download.ts'
+import { redactLogUrl } from './log-url.ts'
 import { safeErrorMessage } from './error-message.ts'
 import { reviewOutputs, approvalReviewFromPrompt } from '../graph/approval-review.ts'
 import type { AgentOutputField, ElementLocator, JsonValue, ListRowMatchedAction, LoopConditionClause, NodeOutputs, WorkflowGraph, WorkflowNode, WorkflowLlmConfig, WorkflowFileReference } from '@graph/types.ts'
@@ -11,6 +12,7 @@ import { walkGraph, type RunHandlers, type RunLogLine, type RunState, type StepR
 import { assignVariable, initialContextValues, resolveBindingInContext, resolveExpression, resolveRequestBody, resolveRequestBodyPreview, runtimeInputValues, type WorkflowContext } from './context.ts'
 import { convertSetVariableValue } from './set-variable-type.ts'
 import { setVariableTarget } from '@graph/output-saving.ts'
+import { nodeOutputDefinitions } from '@graph/workflow-variables.ts'
 import { expandSubflows } from '@graph/expand-subflows.ts'
 import { notificationContentReferences } from '@graph/webhook-body-template.ts'
 import { usablePageUrl, workflowNeedsExistingPage } from './page-requirement.ts'
@@ -102,6 +104,8 @@ export type ResolvedApiFormField = { readonly name: string; readonly type: 'text
 export type OpenLoopWindow = (signal: AbortSignal) => Promise<{ readonly driver: BrowserDriver; close(): Promise<void> }>
 
 export interface BrowserDriver {
+  reloadPage?(timeoutMs: number): Promise<void>
+  captureTimeoutScreenshot?(): Promise<string>
   prepareLoopWindows?(): Promise<OpenLoopWindow>
   downloadFile?(selector: string, timeoutMs: number, maxBytes: number, signal?: AbortSignal): Promise<WorkflowFileReference>
   openPage(url: string, timeoutMs?: number): Promise<void>
@@ -172,18 +176,6 @@ function formatLogValue(value: JsonValue | string, limit = 3_600): string {
   } else formatted = JSON.stringify(redactLogValue(value), null, 2)
   formatted = formatted.replace(/data:image\/[^\s"']+;base64,[A-Za-z0-9+/=]+/gi, '[图片内容已隐藏]')
   return formatted.length > limit ? `${formatted.slice(0, limit)}\n…（日志已截断，原始内容共 ${formatted.length} 字符）` : formatted
-}
-
-function redactLogUrl(url: string): string {
-  try {
-    const parsed = new URL(url)
-    if (parsed.username) parsed.username = '******'
-    if (parsed.password) parsed.password = '******'
-    for (const name of parsed.searchParams.keys()) if (SENSITIVE_LOG_KEY.test(name)) parsed.searchParams.set(name, '******')
-    return parsed.toString()
-  } catch {
-    return url.replace(/((?:password|token|secret|api[-_]?key|密码|令牌|密钥)=)[^&#]*/gi, '$1******')
-  }
 }
 
 function selectorText(selector: string | ElementLocator): string {
@@ -316,6 +308,12 @@ async function withTimeout<T>(work: () => Promise<T>, ms: number, iteration?: Ab
   }
 }
 
+class RecoverablePageError extends Error {}
+
+function isTransientPageError(error: unknown): boolean {
+  return error instanceof Error && /timeout|timed out|超时|未等到|net::ERR_(?:CONNECTION_RESET|CONNECTION_TIMED_OUT|NETWORK_CHANGED)|execution context was destroyed/i.test(error.message)
+}
+
 async function attempt(
   node: WorkflowNode,
   work: (trace: (message: string) => void) => Promise<StepResult>,
@@ -328,13 +326,29 @@ async function attempt(
   if (driver.currentUrl !== undefined) context.page.url = driver.currentUrl()
   const tries = allowRetry ? Math.max(1, node.execution.maxAttempts) : 1
   let last = '执行失败'
+  const refreshOnRetry = node.config.type === 'page-action' && node.config.refreshOnRetry === true
   const attemptLogs: string[] = []
   for (let index = 0; index < tries; index += 1) {
     const progress: string[] = []
     let active = true
     const trace = (message: string): void => { if (active) progress.push(message) }
     try {
-      const result = await withTimeout(() => work(trace), timeoutMs, iteration)
+      if (refreshOnRetry && index > 0) {
+        iteration?.signal.throwIfAborted()
+        if (!driver.reloadPage) throw new Error('当前驱动不支持刷新页面')
+        trace(`第 ${index + 1}/${tries} 次尝试：刷新当前页面`)
+        try { await driver.reloadPage(node.execution.timeoutMs) }
+        catch (error) {
+          if (isTransientPageError(error)) throw new RecoverablePageError(`刷新失败：${safeErrorMessage(error)}`)
+          throw error
+        }
+        iteration?.signal.throwIfAborted()
+      }
+      // A start may lazily launch Chromium. Its navigation timeout starts once
+      // a page exists; let goto settle before capturing evidence or retrying.
+      const result = node.config.type === 'start' && !iteration
+        ? await work(trace)
+        : await withTimeout(() => work(trace), timeoutMs, iteration)
       active = false
       return { ...result, logs: [...attemptLogs, ...progress, ...(result.logs ?? [])] }
     } catch (error) {
@@ -342,11 +356,23 @@ async function attempt(
       last = safeErrorMessage(error)
       if (node.config.type === 'page-action') last = `页面操作步骤执行失败（${node.config.steps.map((step, stepIndex) => `${stepIndex + 1}.${step.type}`).join(' → ')}）：${last}`
       attemptLogs.push(...progress, `第 ${index + 1}/${tries} 次尝试失败：${last}`)
+      const navigation = node.config.type === 'start' || node.config.type === 'open-page'
+      if ((navigation || (node.config.type === 'page-action' && driver.captureTimeoutScreenshot)) && /timeout|timed out|超时|未等到/i.test(last)) {
+        const url = driver.currentUrl?.()
+        const location = url ? redactLogUrl(url) : '(页面已关闭或地址未知)'
+        let screenshot: string
+        try {
+          screenshot = driver.captureTimeoutScreenshot ? await driver.captureTimeoutScreenshot() : '当前会话无可用截图'
+        } catch (captureError) {
+          screenshot = `保存失败（${safeErrorMessage(captureError)}）`
+        }
+        attemptLogs.push(`第 ${index + 1} 次超时诊断：当前 URL：${location}；页面截图：${screenshot}`)
+      }
       const count = Number(context.failures[node.id] ?? 0) + 1
       context.failures[node.id] = count
       context.variables.failureCount = count
       context.variables[`failureCount_${node.id}`] = count
-      if (error instanceof FileDownloadError || iteration?.signal.aborted) break
+      if (error instanceof FileDownloadError || iteration?.signal.aborted || (refreshOnRetry && !(error instanceof RecoverablePageError))) break
     }
   }
   const waiting = node.execution.onError === 'human-handoff'
@@ -470,10 +496,12 @@ async function liveStep(
   if (node.config.type === 'start') {
     const url = String(resolveExpression(node.config.url, context)).trim()
     if (url === '') return { message: context.page.url ? `沿用当前页面 ${redactLogUrl(context.page.url)}` : '未配置初始 URL，跳过打开浏览器', outputs: { url: context.page.url } }
-    if (iteration) await withTimeout(() => driver.openPage(url, node.execution.timeoutMs), node.execution.timeoutMs, iteration)
-    else await driver.openPage(url)
-    context.page.url = url
-    return { message: `已打开初始页面 ${redactLogUrl(url)}`, outputs: { url } }
+    return runAttempt(async trace => {
+      trace(`准备打开初始页面：${redactLogUrl(url)}`)
+      await driver.openPage(url, node.execution.timeoutMs)
+      context.page.url = driver.currentUrl?.() || url
+      return { message: `已打开初始页面 ${redactLogUrl(url)}`, outputs: { url } }
+    })
   }
   if (node.config.type === 'call-subflow') {
     const name = /^调用 (.+) v\d+$/.exec(node.name)?.[1] ?? node.config.workflowId
@@ -891,6 +919,7 @@ async function liveStep(
     return runAttempt(async (trace): Promise<StepResult> => {
       const result: Record<string, import('@graph/types.ts').JsonValue> = {}
       let lastOpenedUrl = ''
+      let dispatchedAction = false
       for (const [stepIndex, step] of config.steps.entries()) {
         iteration?.signal.throwIfAborted()
         trace(`页面步骤 ${stepIndex + 1}/${config.steps.length} 开始：${step.type}`)
@@ -925,7 +954,10 @@ async function liveStep(
             if (step.beforeHover) await driver.hover?.(String(resolveExpression(selectorText(step.beforeHover), context)), node.execution.timeoutMs)
             if (step.waitForVisible) await driver.waitFor(node.execution.timeoutMs, String(resolveExpression(selectorText(step.waitForVisible), context)))
             const target = requireText(String(resolveExpression(selectorText(step.selector), context)), '点击目标选择器')
-            if (step.optionValue !== undefined && driver.selectOption !== undefined) await driver.selectOption(target, String(resolveExpression(step.optionValue, context)), node.execution.timeoutMs)
+            if (step.optionValue !== undefined && driver.selectOption !== undefined) {
+              dispatchedAction = true
+              await driver.selectOption(target, String(resolveExpression(step.optionValue, context)), node.execution.timeoutMs)
+            }
             else {
               if (step.waitUntilEnabled === true) {
                 if (driver.waitUntilEnabled === undefined) throw new Error('当前浏览器驱动不支持等待按钮可点击')
@@ -934,6 +966,7 @@ async function liveStep(
                 trace('目标已可点击')
               }
               trace(`定位并点击目标：${displaySelector(target)}`)
+              dispatchedAction = true
               await driver.click(target, node.execution.timeoutMs)
               trace('点击动作完成')
             }
@@ -982,7 +1015,8 @@ async function liveStep(
             const selector = String(resolveExpression(selectorText(step.selector), context)).trim()
             const triggerSelector = String(resolveExpression(selectorText(step.triggerSelector ?? ''), context)).trim()
             if (selector === '' && triggerSelector === '') throw new Error('请填写隐藏文件控件选择器，或选择页面上的上传按钮')
-            trace('正在从所选链接下载文件，并交给浏览器上传控件')
+            trace(`正在从所选链接下载文件：${redactLogUrl(url)}，并交给浏览器上传控件`)
+            dispatchedAction = true
             const uploaded = await driver.uploadFileFromUrl(selector, url, node.execution.timeoutMs, triggerSelector || undefined)
             trace(`文件已上传：${uploaded.fileName} · ${uploaded.mimeType} · ${uploaded.size} 字节`)
           }
@@ -1000,9 +1034,14 @@ async function liveStep(
         } catch (error) {
           const reason = safeErrorMessage(error)
           const pageUrl = driver.currentUrl?.() ?? ''
-          const navigation = lastOpenedUrl === '' ? '' : `；请求打开：${redactLogUrl(lastOpenedUrl)}；浏览器当前地址：${pageUrl ? redactLogUrl(pageUrl) : '(空)'} `
+          const navigation = (lastOpenedUrl ? `；请求打开：${redactLogUrl(lastOpenedUrl)}` : '')
+            + (driver.currentUrl ? `；浏览器当前地址：${pageUrl ? redactLogUrl(pageUrl) : '(空)'}` : '')
           const message = `第 ${stepIndex + 1} 步 ${step.type} 失败：${reason}${navigation}`
           if (error instanceof FileDownloadError) throw new FileDownloadError(message)
+          if (config.refreshOnRetry && isTransientPageError(error)) {
+            if (dispatchedAction) throw new Error(`${message}；已尝试点击或上传，停止重试以避免重复提交`)
+            if (!('ai' in step && step.ai?.enabled)) throw new RecoverablePageError(message)
+          }
           throw new Error(message)
         }
       }
@@ -1014,7 +1053,7 @@ async function liveStep(
     if (config.type === 'open-page') {
       const url = requireText(String(resolveExpression(config.url, context)), 'URL')
       trace(`准备打开页面：${redactLogUrl(url)}`)
-      await driver.openPage(url)
+      await driver.openPage(url, node.execution.timeoutMs)
       return { message: `已打开 ${redactLogUrl(url)}`, outputs: { url } satisfies NodeOutputs }
     }
     if (config.type === 'click') {
@@ -1189,6 +1228,16 @@ async function runBrowserGraph(
     [options.resumeApproval.nodeId]: { ...reviewOutputs(options.resumeApproval.reviewResult, resumedOutputName), approved: options.resumeApproval.decision === 'approved', decision: options.resumeApproval.decision, comment: options.resumeApproval.comment, approverId: options.resumeApproval.approverId ?? '', approverName: options.resumeApproval.approverName, decidedAt: options.resumeApproval.decidedAt },
   }
   const initialOutputs = { ...options.outputs, ...approvalOutputs }
+  // Keep run history intact while exposing only bindable ports to later steps.
+  const privatePorts = new Map<string, Set<string>>()
+  for (const node of runnableGraph.nodes) {
+    const ports = nodeOutputDefinitions(node).filter(port => port.overwrite)
+    if (ports.length) privatePorts.set(node.id, new Set(ports.map(port => port.name)))
+  }
+  const bindableOutputs = (id: string, values: NodeOutputs): NodeOutputs => {
+    const hidden = privatePorts.get(id)
+    return hidden ? Object.fromEntries(Object.entries(values).filter(([name]) => !hidden.has(name))) : values
+  }
   const entry = graph.nodes.find(node => node.id === graph.entryNodeId)
   const stopAtEmptyStart = options.stopAfterNodeId === graph.entryNodeId && entry?.config.type === 'start' && entry.config.url.trim() === ''
   if (!options.resumeApproval && !stopAtEmptyStart && workflowNeedsExistingPage([runnableGraph]) && (!options.allowExistingPage || (driver.currentUrl !== undefined && !usablePageUrl(driver.currentUrl())))) {
@@ -1199,7 +1248,7 @@ async function runBrowserGraph(
     variables: { ...initialContextValues(runnableGraph.context?.variables), ...options.variables },
     failures: {},
     successes: {},
-    outputs: { ...initialOutputs },
+    outputs: Object.fromEntries(Object.entries(initialOutputs).map(([id, values]) => [id, bindableOutputs(id, values)])),
     page: { url: options.allowExistingPage ? driver.currentUrl?.() ?? '' : '' },
     runtime: { executionId: options.executionId ?? `local-${Date.now()}`, workflowId: graph.workflowId },
     llm: runnableGraph.llm,
@@ -1291,8 +1340,8 @@ async function runBrowserGraph(
       for (const [id, values] of Object.entries(next.outputs)) {
         const config = runnableGraph.nodes.find(node => node.id === id)?.config
         if (values !== context.outputs[id] && config?.type === 'approval' && values[approvalOutputName(config)] !== undefined) context.variables[approvalOutputName(config)] = values[approvalOutputName(config)]!
+        context.outputs[id] = bindableOutputs(id, values)
       }
-      Object.assign(context.outputs, next.outputs)
       for (const log of next.logs.slice(seenWalkLogs)) {
         publishedLogs.push(log.notificationEvent
           ? { ...log, notificationValues: notificationValuesFor(log.nodeId, log.notificationEvent) }

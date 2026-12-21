@@ -4,6 +4,7 @@ import type { ClientScheduleRule } from '../main/schedule-clock.ts'
 import type { RecordedPageEvent } from '@runner/recording.ts'
 
 interface StudioApi {
+  previewTimeoutScreenshot(name: string): Promise<string>
   setServiceToken(token?: string): Promise<{ ok: true }>
   onAuthExpired(callback: (token: string) => void): () => void
   getDeviceInfo(): Promise<{ deviceId: string; deviceName: string; clientVersion: string }>

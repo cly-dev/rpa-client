@@ -3,7 +3,7 @@ import type { BrowserDriver } from '@runner/browser-run.ts'
 interface BrowserSession { readonly driver: BrowserDriver }
 
 const PAGE_METHODS = new Set([
-  'openPage', 'hover', 'click', 'waitUntilEnabled', 'selectOption', 'type', 'extract', 'waitForLoading',
+  'openPage', 'reloadPage', 'hover', 'click', 'waitUntilEnabled', 'selectOption', 'type', 'extract', 'waitForLoading',
   'downloadFile', 'uploadFileFromUrl', 'extractList', 'extractListAuto', 'extractListAi', 'operateListRows', 'waitForResponse',
   'waitForUrl', 'elementState', 'waitForPageSettled',
 ])
@@ -40,6 +40,7 @@ export function createLazyBrowserDriver<T extends BrowserSession>(
 
   const driver = new Proxy(fallback, {
     get(target, property) {
+      if (property === 'captureTimeoutScreenshot') return session?.driver.captureTimeoutScreenshot
       if (property === 'currentUrl') return () => session?.driver.currentUrl?.() ?? ''
       if (property === 'currentTitle') return session?.driver.currentTitle === undefined ? undefined : () => session!.driver.currentTitle!()
       if (property === 'prepareLoopWindows') return async () => {

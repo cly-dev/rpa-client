@@ -39,3 +39,46 @@ it('reports an unfinished click selector before attempting browser interaction',
   expect(click).not.toHaveBeenCalled()
   expect(state.logs.map(l => l.message).join('\n')).toContain('点击目标选择器')
 })
+
+it.each(['recover', 'exhaust', 'submitted'] as const)('refreshes within the page retry budget: %s', async scenario => {
+  const workflow = graph([
+    { type: 'type', selector: '#username', value: { kind: 'literal', value: 'demo' } },
+    { type: 'click', selector: '#login' },
+  ])
+  const configured = { ...workflow, nodes: workflow.nodes.map(node => node.config.type === 'page-action'
+    ? { ...node, config: { ...node.config, refreshOnRetry: true }, execution: { ...node.execution, maxAttempts: 3 } } : node) }
+  const calls: string[] = []
+  const driver: BrowserDriver = {
+    ...base,
+    async type() {
+      calls.push('fill')
+      if (scenario === 'exhaust' || (scenario === 'recover' && !calls.includes('reload'))) throw new Error('locator.fill: Timeout exceeded')
+    },
+    async click() {
+      calls.push('click')
+      if (scenario === 'submitted') throw new Error('locator.click: Timeout exceeded')
+    },
+    async reloadPage() { calls.push('reload') },
+    async captureTimeoutScreenshot() { calls.push('snapshot'); return 'timeout.png' },
+  }
+  const state = await runBrowser(configured, driver, handlers)
+  expect(state.status).toBe(scenario === 'recover' ? 'succeeded' : 'failed')
+  expect(calls).toEqual(scenario === 'recover' ? ['fill', 'snapshot', 'reload', 'fill', 'click']
+    : scenario === 'submitted' ? ['fill', 'click', 'snapshot']
+    : ['fill', 'snapshot', 'reload', 'fill', 'snapshot', 'reload', 'fill', 'snapshot'])
+})
+
+it('logs previewable evidence from a start navigation timeout before its retry', async () => {
+  const workflow = graph([])
+  const file = '/diagnostics/page-timeouts/1790000000000-12345678-abcd-4000-8000-123456789abc.png'
+  const opened = vi.fn().mockRejectedValueOnce(new Error('page.goto: Timeout 30000ms exceeded')).mockResolvedValue(undefined)
+  const screenshot = vi.fn(async () => file)
+  const state = await runBrowser({ ...workflow, nodes: workflow.nodes.map(node => node.type === 'start'
+    ? { ...node, execution: { ...node.execution, maxAttempts: 2 } } : node) }, {
+    ...base, openPage: opened, currentUrl: () => 'about:blank', captureTimeoutScreenshot: screenshot,
+  }, handlers)
+  expect(state.status).toBe('succeeded')
+  expect(screenshot).toHaveBeenCalledOnce()
+  expect(screenshot.mock.invocationCallOrder[0]).toBeLessThan(opened.mock.invocationCallOrder[1]!)
+  expect(state.logs.some(log => log.nodeId === workflow.entryNodeId && log.message.includes('当前 URL：about:blank；页面截图：' + file))).toBe(true)
+})

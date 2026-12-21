@@ -40,7 +40,7 @@ export function toFlowNodes(
   graph: WorkflowGraph,
   statuses: Readonly<Record<string, NodeRunStatus>>,
   selectedId: string | undefined,
-  onDelete: (id: string) => void,
+  onDelete: ((id: string) => void) | undefined,
   measured: ReadonlyMap<string, NodeSize>,
   issues: readonly ValidationIssue[] = [],
   onEditTask?: (ownerId:string,taskId:string)=>void,
@@ -65,8 +65,8 @@ export function toFlowNodes(
     position: node.position,
     measured: measured.get(node.id),
     selected: node.id === selectedId,
-    deletable: node.type !== 'start',
-    data: { type: node.type, name: node.name, config: node.config, bindings: nodeBindings(node), connectedPorts: connectedPorts.get(node.id) ?? [], issues: issuesByNode.get(node.id) ?? [], status: statuses[node.id] ?? 'pending', onDelete, onEditTask, taskStatuses:parallelStatuses(node,outputs) } satisfies FlowNodeData,
+    deletable: onDelete !== undefined && node.type !== 'start',
+    data: { type: node.type, name: node.name, config: node.config, bindings: nodeBindings(node), connectedPorts: connectedPorts.get(node.id) ?? [], issues: issuesByNode.get(node.id) ?? [], status: statuses[node.id] ?? 'pending', readOnly: onDelete === undefined, onDelete, onEditTask, taskStatuses:parallelStatuses(node,outputs) } satisfies FlowNodeData,
   }))
 }
 
@@ -77,7 +77,7 @@ function nodeBindings(node: WorkflowNode): string[] {
     if (binding.kind === 'workflow-input') bindings.push(`${name} ← inputs.${binding.name}`)
   }
   if (node.config.type === 'type' && node.config.text.kind === 'node-output') bindings.push(`text ← ${node.config.text.nodeId}.${node.config.text.port}`)
-  if (node.config.type === 'condition' && node.config.mode !== 'url' && node.config.mode !== 'element' && node.config.left.kind === 'node-output') bindings.push(`判断 ← ${node.config.left.nodeId}.${node.config.left.port}`)
+  if (node.config.type === 'condition' && node.config.mode !== 'url' && node.config.mode !== 'element' && node.config.left?.kind === 'node-output') bindings.push(`判断 ← ${node.config.left.nodeId}.${node.config.left.port}`)
   if (node.config.type === 'image-recognition' && node.config.image.kind === 'node-output') bindings.push(`图片 ← ${node.config.image.nodeId}.${node.config.image.port}`)
   if (node.config.type === 'transform' && node.config.input.kind === 'node-output') bindings.push(`输入 ← ${node.config.input.nodeId}.${node.config.input.port}`)
   if (node.config.type === 'code' && node.config.input.kind === 'node-output') bindings.push(`输入 ← ${node.config.input.nodeId}.${node.config.input.port}`)

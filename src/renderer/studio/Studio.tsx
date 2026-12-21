@@ -52,6 +52,7 @@ import { VariablesPanel } from './VariablesPanel.tsx'
 import { BrowserModePicker } from './BrowserModePicker.tsx'
 import { ContextPanel } from './ContextPanel.tsx'
 import { WorkbenchHome, type WorkflowListViewState } from './WorkbenchHome.tsx'
+import { WorkflowVersionHistory } from './WorkflowVersionHistory.tsx'
 import { flowNodeRunGraph, forwardNodeRunGraph, initialNodeRunMode, isolatedNodeRunGraph, prefixToNode, type NodeRunMode } from './node-run-graph.ts'
 import { parseInjections, referencedInjections, type InjectionRow, type InjectionType } from './node-run-injection.ts'
 import { createWorkflow, getWorkflow, getWorkflowRevision, loadServiceLlmConfigs, loadSubflowBundle, publishWorkflow, RPA_SERVICE_URL, updateWorkflow, type WorkflowListItem } from '../workflow-api.ts'
@@ -187,6 +188,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   const editTask=useCallback((ownerId:string,taskId:string)=>setTaskEditor({ownerId,taskId}),[])
   const [serviceWorkflowId, setServiceWorkflowId] = useState<string>()
   const [workflowMeta, setWorkflowMeta] = useState<Pick<WorkflowListItem, 'publishedVersion' | 'status'>>()
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false)
   const [notice, setNoticeState] = useState<string>()
   const [noticeVersion, setNoticeVersion] = useState(0)
   const setNotice = (message: string | undefined): void => { setNoticeState(message); setNoticeVersion(version => version + 1) }
@@ -298,6 +300,12 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     })
     return () => { active = false }
   }, [graph.workflowId, subflowSignature, view])
+
+  const resolveEditorSubflows = async (target: WorkflowGraph): Promise<WorkflowGraph[]> => {
+    if (workflowCalls(target).length === 0) return []
+    if (editorSubflows.length > 0) return editorSubflows
+    return loadSubflowBundle(RPA_SERVICE_URL, target)
+  }
 
   const prepareRuntimeInputs = (definitions: readonly WorkflowContextVariable[]): void => {
     const previous = runtimeInputsByWorkflow.current[graph.workflowId] ?? {}
@@ -766,7 +774,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     setRunning(true)
     setNotice('试运行中')
     try {
-      const subflows = await loadSubflowBundle(RPA_SERVICE_URL, graph)
+      const subflows = await resolveEditorSubflows(graph)
       if (token !== runToken.current) return
       if (workflowNeedsStartUrl([graph, ...subflows])) throw new Error('流程和子流程都没有配置开始 URL；请在开始节点填写一个初始地址')
       await runDry(graph, {
@@ -828,7 +836,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     let stop: (() => void) | undefined
     try {
       const runnable = mode === 'forward' ? forwardNodeRunGraph(graph, id) : mode === 'flow' ? flowNodeRunGraph(graph, id) : isolatedNodeRunGraph(graph, id)
-      const subflows = await loadSubflowBundle(RPA_SERVICE_URL, runnable)
+      const subflows = await resolveEditorSubflows(runnable)
       if (token !== runToken.current) return
       stop = studio.onRunUpdate(({ runId: updateRunId, state }) => { if (token === runToken.current && updateRunId === runId) setRun(state) })
       const state = await studio.runWorkflow(runnable, { runId, inputs, variables, outputs, subflows, headless: mode === 'forward' ? false : runHeadless, reuseCurrentPage: mode === 'forward' || !runHeadless, requireCurrentPage: mode === 'forward', stopAfterNodeId: mode === 'forward' || node.type === 'call-subflow' ? undefined : id })
@@ -908,7 +916,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
       if (token === runToken.current && updateRunId === runId) setRun(state)
     })
     try {
-      const subflows = await loadSubflowBundle(RPA_SERVICE_URL, graph)
+      const subflows = await resolveEditorSubflows(graph)
       if (token !== runToken.current) return
       const state = await studio.runWorkflow(graph, { runId, inputs, subflows, headless: runHeadless, reuseCurrentPage: !runHeadless })
       if (token === runToken.current) {
@@ -999,6 +1007,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
     setRunning(false)
     setEditorApprovals([])
     setEditorApprovalComment('')
+    setVersionHistoryOpen(false)
     setView('home')
   }
 
@@ -1085,7 +1094,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
       const stepUrl = actionNode?.config.type === 'page-action' && stepIndex !== undefined
         ? actionNode.config.steps.slice(0, stepIndex + 1).find(step => step.type === 'open')?.url
         : undefined
-      const subflows = prep === undefined ? [] : await loadSubflowBundle(RPA_SERVICE_URL, prep)
+      const subflows = prep === undefined ? [] : await resolveEditorSubflows(prep)
       const listConfig = actionNode?.config.type === 'list-row-action' ? actionNode.config : undefined
       const pickMode = field === 'rowSelector'
         ? 'list'
@@ -1216,6 +1225,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
 
   if (view === 'home') return <><WorkbenchHome currentUser={currentUser} onLogout={onLogout} onOpenWorkflow={id => { void openServiceWorkflow(id) }} onCreateWorkflow={createServiceWorkflow} selectedWorkspaceId={selectedWorkspaceId} onWorkspaceChange={id => { setSelectedWorkspaceId(id); localStorage.setItem('rpa.workspaceId', id); setWorkflowListView({ page: 1, query: '', scope: 'active' }) }} workflowListView={workflowListView} onWorkflowListViewChange={setWorkflowListView} onRunActivityChange={activity => { setGlobalRunActivity(activity); if (activity === undefined) setStoppingRunId(undefined) }} />{runningBubble}</>
 
+  const publishedLabel = workflowMeta?.publishedVersion == null ? '未发布' : `已发布 v${workflowMeta.publishedVersion}`
   return (
     <div className="studio">
       <header className="toolbar">
@@ -1229,7 +1239,10 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
               onChange={event => { setGraph(current => renameWorkflow(current, event.target.value)) }}
             />
             <div className="toolbar-flow-status">
-              <span className="workflow-version-summary" title="当前编辑的是草稿；执行中心使用已发布版本，编辑器运行使用当前草稿"><span>编辑草稿</span><span>已发布 {workflowMeta?.publishedVersion == null ? '无' : `v${workflowMeta.publishedVersion}`}</span></span>
+              <span className="workflow-version-summary">
+                <span title="当前编辑和运行的是草稿">编辑草稿</span>
+                {serviceWorkflowId === undefined ? <span>{publishedLabel}</span> : <button type="button" aria-haspopup="dialog" onClick={() => setVersionHistoryOpen(true)}>{publishedLabel} · 版本历史</button>}
+              </span>
               <span className={`autosave-status is-${saveState}`} role="status">{saveState === 'saving' ? '保存中…' : saveState === 'pending' ? '有未保存更改' : saveState === 'error' ? '自动保存失败' : '已自动保存'}</span>
               {saveState === 'error' ? <button type="button" className="toolbar-save-retry" onClick={() => { void save() }}>重试保存</button> : null}
             </div>
@@ -1265,6 +1278,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
         </div>
       </header>
       {notice === undefined ? null : <p className="notice" role="status">{notice}</p>}
+      {versionHistoryOpen && serviceWorkflowId !== undefined ? <WorkflowVersionHistory key={serviceWorkflowId} workflowId={serviceWorkflowId} workflowName={graph.name} onClose={() => setVersionHistoryOpen(false)} /> : null}
       {recordDialogOpen ? <div className="execution-dialog-backdrop" role="presentation" onClick={() => { setRecordDialogOpen(false) }}><section className="execution-dialog" role="dialog" aria-modal="true" aria-label="录制页面操作" onClick={event => { event.stopPropagation() }}><header><div><h2>录制页面操作</h2><p>在浏览器中完成操作后，录制内容会生成可编辑的流程草稿。</p></div><button type="button" aria-label="关闭" onClick={() => { setRecordDialogOpen(false) }}>×</button></header><div className="execution-dialog-body"><label className="execution-input-field"><span>起始网址<em>必填</em></span><input autoFocus type="url" value={recordUrl} onChange={event => { setRecordUrl(event.target.value) }} placeholder="https://example.com" onKeyDown={event => { if (event.key === 'Enter') void startPageRecording() }} /></label><p className="properties-hint">浏览器右上角会实时显示动作清单，可取消勾选、删除或调整顺序。密码等敏感字段不会保存内容；普通输入会作为固定文本写入草稿，请在生成后按需改成变量。</p></div><footer><button type="button" onClick={() => { setRecordDialogOpen(false) }}>取消</button><button type="button" className="workbench-primary" onClick={() => { void startPageRecording() }}>开始录制</button></footer></section></div> : null}
       <div className="workspace">
         {contextOpen ? <div className="context-overlay" role="presentation" onClick={() => { setContextOpen(false) }}><ContextPanel context={graph.context ?? { inputs: [], variables: [] }} onChange={context => { setGraph(current => ({ ...current, context })) }} onClose={() => { setContextOpen(false) }} /></div> : null}

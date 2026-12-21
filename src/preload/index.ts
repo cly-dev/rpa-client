@@ -4,6 +4,7 @@ import type { ApprovalPrompt, JsonValue, WorkflowGraph } from '../graph/types.ts
 import type { ClientScheduleRule } from '../main/schedule-clock.ts'
 
 const studio = {
+  previewTimeoutScreenshot: (name: string) => ipcRenderer.invoke('diagnostics:preview-screenshot', name) as Promise<string>,
   setServiceToken: (token?: string) => ipcRenderer.invoke('auth:set-token', token) as Promise<{ ok: true }>,
   onAuthExpired: (callback: (token: string) => void) => {
     const listen = (_event: unknown, token: string): void => { callback(token) }

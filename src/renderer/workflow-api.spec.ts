@@ -1,9 +1,9 @@
 import { createNode } from '@graph/mutate.ts'
 import type { WorkflowGraph } from '@graph/types.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { archiveWorkflow, linkScheduleExecution, listScheduleOccurrences, listSchedules, listWorkflows, loadSubflowBundle, loadServiceLlmConfigs, listWorkflowRevisions, moveWorkflow } from './workflow-api.ts'
+import { archiveWorkflow, clearWorkflowApiCache, linkScheduleExecution, listScheduleOccurrences, listSchedules, listWorkflows, loadSubflowBundle, loadServiceLlmConfigs, listWorkflowRevisions, moveWorkflow } from './workflow-api.ts'
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => { clearWorkflowApiCache(); vi.unstubAllGlobals() })
 beforeEach(() => {
   const store = new Map<string, string>([['rpa:pms-auth-session', JSON.stringify({
     token: 'header.payload.signature', tokenType: 'Bearer', expiresAt: '2099-01-01T00:00:00.000Z',
@@ -55,6 +55,8 @@ it('loads every AI configuration page with the service JWT', async () => {
   expect(fetcher.mock.calls[1]?.[0]).toContain('page=2')
   expect(fetcher.mock.calls[0]?.[1]?.headers.Authorization).toBe('Bearer header.payload.signature')
   expect(fetcher.mock.calls[1]?.[1]?.headers.Authorization).toBe('Bearer header.payload.signature')
+  expect((await loadServiceLlmConfigs('http://service.test')).map(item => item.id)).toEqual(['model-one', 'model-two'])
+  expect(fetcher).toHaveBeenCalledTimes(2)
 })
 
 it('clears the session after an unauthorized business response', async () => {
@@ -118,4 +120,48 @@ it('loads published dependencies referenced only by parallel tasks', async () =>
   vi.stubGlobal('fetch',fetcher)
   expect(await loadSubflowBundle('http://service.test',root)).toEqual([child])
   expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(await loadSubflowBundle('http://service.test',root)).toEqual([child])
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('loads sibling published revisions in parallel', async () => {
+  const start = { ...createNode('start', { x: 0, y: 0 }), config: { type: 'start' as const, url: '' } }
+  const childA: WorkflowGraph = { workflowId: 'child-a', name: 'A', version: 1, entryNodeId: start.id, nodes: [start], edges: [] }
+  const childB: WorkflowGraph = { workflowId: 'child-b', name: 'B', version: 1, entryNodeId: start.id, nodes: [start], edges: [] }
+  const call = (id: string, workflowId: string) => ({ ...createNode('call-subflow', { x: 200, y: 0 }), id, config: { type: 'call-subflow' as const, workflowId, workflowVersion: 1, inputMappings: [] } })
+  const root: WorkflowGraph = { workflowId: 'parent', name: 'Parent', version: 1, entryNodeId: start.id, nodes: [start, call('call-a', 'child-a'), call('call-b', 'child-b')], edges: [] }
+  let inFlight = 0
+  let maxInFlight = 0
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    inFlight += 1
+    maxInFlight = Math.max(maxInFlight, inFlight)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    inFlight -= 1
+    const graph = String(url).includes('child-a') ? childA : childB
+    return { ok: true, status: 200, json: async () => ({ code: 0, data: { stage: 'published', graph } }) }
+  })
+  vi.stubGlobal('fetch', fetcher)
+  expect(await loadSubflowBundle('http://service.test', root)).toEqual([childA, childB])
+  expect(maxInFlight).toBe(2)
+  expect(fetcher).toHaveBeenCalledTimes(2)
+})
+
+it('loads nested published revisions and rejects cyclic subflow calls', async () => {
+  const start = { ...createNode('start', { x: 0, y: 0 }), config: { type: 'start' as const, url: '' } }
+  const call = (workflowId: string, version = 1) => ({ ...createNode('call-subflow', { x: 200, y: 0 }), config: { type: 'call-subflow' as const, workflowId, workflowVersion: version, inputMappings: [] } })
+  const nested: WorkflowGraph = { workflowId: 'nested', name: 'Nested', version: 1, entryNodeId: start.id, nodes: [start], edges: [] }
+  const child: WorkflowGraph = { workflowId: 'child', name: 'Child', version: 1, entryNodeId: start.id, nodes: [start, call('nested')], edges: [] }
+  const root: WorkflowGraph = { workflowId: 'parent', name: 'Parent', version: 1, entryNodeId: start.id, nodes: [start, call('child')], edges: [] }
+  const cyclicChild: WorkflowGraph = { workflowId: 'child', name: 'Child', version: 1, entryNodeId: start.id, nodes: [start, call('parent')], edges: [] }
+  const graphs = new Map([['child', child], ['nested', nested]])
+  const fetcher = vi.fn().mockImplementation(async (url: string) => {
+    const id = String(url).includes('/nested/') ? 'nested' : 'child'
+    return { ok: true, status: 200, json: async () => ({ code: 0, data: { stage: 'published', graph: graphs.get(id) } }) }
+  })
+  vi.stubGlobal('fetch', fetcher)
+  expect((await loadSubflowBundle('http://service.test', root)).map(item => item.workflowId)).toEqual(['child', 'nested'])
+  expect(fetcher).toHaveBeenCalledTimes(2)
+  clearWorkflowApiCache()
+  graphs.set('child', cyclicChild)
+  await expect(loadSubflowBundle('http://service.test', root)).rejects.toThrow('检测到子流程循环调用：parent → child → parent')
 })

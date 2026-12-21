@@ -541,7 +541,20 @@ function ConfigFields({
       </div>
     }
     case 'page-action':
-      return <><p className="properties-hint variable-injection-hint">页面操作中的 URL、选择器和输入内容都支持引用变量，例如 <code>{'{{tableData[0].id}}'}</code>。</p><PageActionEditor graph={graph} nodeId={node.id} steps={config.steps} onChange={steps => { onChange({ ...config, steps }) }} onPick={onPick} /></>
+      return <>
+        <div className="page-retry-setting">
+          <label className="page-retry-toggle">
+            页面异常时刷新后重试
+            <input type="checkbox" role="switch" checked={config.refreshOnRetry === true}
+              aria-describedby={`page-retry-help-${node.id}`}
+              onChange={event => onChange({ ...config, refreshOnRetry: event.target.checked })} />
+          </label>
+          <p id={`page-retry-help-${node.id}`}>
+            按节点的最大尝试次数重试，每次刷新后从第一个步骤开始。若已尝试点击或上传，则停止自动重试。
+          </p>
+        </div>
+        <PageActionEditor graph={graph} nodeId={node.id} steps={config.steps} onChange={steps => { onChange({ ...config, steps }) }} onPick={onPick} />
+      </>
     case 'list-row-action':
       return <ListRowActionEditor graph={graph} node={node} config={config} onChange={(next, source) => { onChange(next, source === undefined ? undefined : { ...node.inputBindings, source }) }} onPick={onPick} />
     case 'api-listen':
@@ -689,7 +702,7 @@ function PageActionEditor({ graph, nodeId, steps, onChange, onPick }: { graph: W
   }
   const patch = (index: number, value: PageActionStep): void => { onChange(steps.map((step, i) => i === index ? value : step)) }
   const stepLabels: Record<PageActionStep['type'], string> = { open: '打开页面', click: '点击', type: '输入', upload: '上传文件', hover: '悬停', wait: '等待', extract: '抽取' }
-  return <div className="page-actions"><VariableReferencePicker graph={graph} /><div className="page-actions-list">{steps.map((step, index) => <div className="page-action-step" key={`${step.type}-${index}`}><div className="page-action-heading"><strong>{index + 1}. {stepLabels[step.type]}</strong><div className="page-action-heading-actions"><button type="button" className="step-order-button" title="上移步骤" aria-label={`上移步骤 ${index + 1}`} disabled={index === 0} onClick={() => { onChange(reorderPageActionStep(steps, index, index - 1)) }}>↑</button><button type="button" className="step-order-button" title="下移步骤" aria-label={`下移步骤 ${index + 1}`} disabled={index === steps.length - 1} onClick={() => { onChange(reorderPageActionStep(steps, index, index + 1)) }}>↓</button><button type="button" onClick={() => { onChange(steps.filter((_, i) => i !== index)) }}>删除</button></div></div><label className="step-wait-field">操作后等待（毫秒）<ClearableNumberInput min={0} value={step.waitAfterMs ?? 0} onChange={event => { patch(index, { ...step, waitAfterMs: Number(event.target.value) }) }} /></label>
+  return <div className="page-actions"><VariableReferencePicker graph={graph} hint={<>URL、选择器和输入内容可引用变量，例如 <code>{'{{tableData[0].id}}'}</code>。</>} /><div className="page-actions-list">{steps.map((step, index) => <div className="page-action-step" key={`${step.type}-${index}`}><div className="page-action-heading"><strong>{index + 1}. {stepLabels[step.type]}</strong><div className="page-action-heading-actions"><button type="button" className="step-order-button" title="上移步骤" aria-label={`上移步骤 ${index + 1}`} disabled={index === 0} onClick={() => { onChange(reorderPageActionStep(steps, index, index - 1)) }}>↑</button><button type="button" className="step-order-button" title="下移步骤" aria-label={`下移步骤 ${index + 1}`} disabled={index === steps.length - 1} onClick={() => { onChange(reorderPageActionStep(steps, index, index + 1)) }}>↓</button><button type="button" onClick={() => { onChange(steps.filter((_, i) => i !== index)) }}>删除</button></div></div><label className="step-wait-field">操作后等待（毫秒）<ClearableNumberInput min={0} value={step.waitAfterMs ?? 0} onChange={event => { patch(index, { ...step, waitAfterMs: Number(event.target.value) }) }} /></label>
     {step.type === 'open' ? <label>URL<input value={step.url} onChange={event => { patch(index, { ...step, url: event.target.value }) }} placeholder="可写 {{变量名}}" /></label> : null}
     {step.type === 'click' ? <label>点击选择器<div className="picker-field"><input value={selectorText(step.selector)} onChange={event => { patch(index, { ...step, selector: event.target.value }) }} placeholder="可写 {{变量名}}" /><button type="button" onClick={() => { onPick('selector', index) }}>拾取</button></div></label> : null}
     {step.type === 'click' ? <><label className="llm-switch"><input type="checkbox" checked={step.waitUntilEnabled === true} onChange={event => { patch(index, { ...step, waitUntilEnabled: event.target.checked }) }} />等待按钮可点击后自动点击</label>{step.waitUntilEnabled === true ? <p className="properties-hint">按钮变为可用状态后自动点击；等待时间使用节点的超时设置。</p> : null}<label className="llm-switch"><input type="checkbox" checked={step.waitForLoading === true} onChange={event => { patch(index, { ...step, waitForLoading: event.target.checked }) }} />点击后等待加载遮罩消失</label>{step.waitForLoading === true ? <><label>加载遮罩选择器（可选）<div className="picker-field"><input value={selectorText(step.loadingSelector ?? '')} onChange={event => { patch(index, { ...step, loadingSelector: event.target.value }) }} placeholder="留空自动识别；例如 .el-loading-mask" /><button type="button" onClick={() => { onPick('loadingSelector', index) }}>拾取遮罩</button></div></label><p className="properties-hint">留空时自动识别 Arco、Element、Ant Design、MUI 等常见加载遮罩。只会在点击后检测到遮罩时等待，不会固定延时或等待整站网络空闲。</p></> : null}</> : null}
@@ -749,7 +762,7 @@ function bindingTemplateText(binding: ValueBinding): string {
   return typeof binding.value === 'string' ? binding.value : JSON.stringify(binding.value, null, 2)
 }
 
-function VariableReferencePicker({ graph }: { graph: WorkflowGraph }): ReactNode {
+function VariableReferencePicker({ graph, hint }: { graph: WorkflowGraph; hint?: ReactNode }): ReactNode {
   const nodeId = useContext(CurrentNodeIdContext)
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
@@ -760,7 +773,7 @@ function VariableReferencePicker({ graph }: { graph: WorkflowGraph }): ReactNode
   const filtered = names.filter(name => name.toLowerCase().includes(search.trim().toLowerCase()))
   const toggle = (name: string): void => setSelected(current => current.includes(name) ? current.filter(item => item !== name) : [...current, name])
   return <section className="variable-reference-picker">
-    <div className="variable-reference-heading"><div><strong>引用变量</strong><small>多选可用变量；在下方字段中写 <code>{'{{变量名}}'}</code></small></div><button type="button" className={open ? 'is-open' : ''} onClick={() => { setOpen(value => !value) }} aria-expanded={open}>{selectedAvailable.length > 0 ? `已选 ${selectedAvailable.length} 项` : '选择变量'}<span>{open ? '⌃' : '⌄'}</span></button></div>
+    <div className="variable-reference-heading"><div><strong>引用变量</strong><small>{hint ?? <>多选可用变量；在下方字段中写 <code>{'{{变量名}}'}</code></>}</small></div><button type="button" className={open ? 'is-open' : ''} onClick={() => { setOpen(value => !value) }} aria-expanded={open}>{selectedAvailable.length > 0 ? `已选 ${selectedAvailable.length} 项` : '选择变量'}<span>{open ? '⌃' : '⌄'}</span></button></div>
     {selectedAvailable.length > 0 ? <div className="variable-reference-tags">{selectedAvailable.map(name => <code key={name}>{`{{${name}}}`}</code>)}</div> : null}
     {open ? <div className="variable-reference-options"><input value={search} onChange={event => { setSearch(event.target.value) }} placeholder="搜索变量…" aria-label="搜索变量" />{filtered.length === 0 ? <p>没有可选变量</p> : filtered.map(name => <label key={name}><input type="checkbox" checked={selected.includes(name)} onChange={() => { toggle(name) }} /><code>{name}</code></label>)}</div> : null}
   </section>
@@ -1103,8 +1116,14 @@ function BindingField({
   const subflowVariableNames = useContext(SubflowVariableContext)
   const before = upstreamNodes(graph, nodeId)
   const ownLoop = includeOwnLoopVariables ? graph.nodes.find(item => item.id === nodeId && item.config.type === 'for-each') : undefined
-  const options = before.flatMap(item => {
-    return nodeDataOutputs(item).map(port => ({
+  const sources = before.map(item => ({ item, ports: nodeDataOutputs(item) }))
+  const updatedNames = new Set(sources.flatMap(({ item, ports }) =>
+    item.config.type === 'set-variable' && item.config.outputMode === 'update'
+      ? nodeVariableNames(item)
+      : ports.flatMap(port => port.overwrite && port.variableName ? [port.variableName] : [])
+  ))
+  const options = sources.flatMap(({ item, ports }) => {
+    return ports.filter(port => !port.overwrite && !(port.variableName && updatedNames.has(port.variableName))).map(port => ({
       key: `${item.id}.${port.name}`,
       nodeId: item.id,
       port: port.name,
@@ -1119,7 +1138,7 @@ function BindingField({
   const runtimeVariableNames = ['failureCount', 'successCount', ...before.filter(item => item.config.type === 'for-each').flatMap(item => [`failureCount_${item.id}`, `successCount_${item.id}`])]
   const nodeOutputNames = new Set(options.map(option => option.port))
   const variableNames = availableVariableNames(graph, nodeId, [...subflowVariableNames, ...declaredVariableNames], { includeInputs: false })
-    .filter(name => !nodeOutputNames.has(name))
+    .filter(name => updatedNames.has(name) || !nodeOutputNames.has(name))
   const variableOptions = variableNames.map(name => {
     const global = (graph.context?.variables ?? []).some(item => item.name === name)
     const loop = declaredVariableNames.includes(name)

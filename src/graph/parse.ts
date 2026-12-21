@@ -60,7 +60,7 @@ function parseConfig(type: NodeType, value: unknown, path: string, depth = 0): N
     case 'start':
       return { type: 'start', url: typeof value.url === 'string' ? value.url : '' }
     case 'page-action':
-      return { type: 'page-action', steps: Array.isArray(value.steps) ? value.steps.filter(isRecord).map(step => {
+      return { type: 'page-action', ...(value.refreshOnRetry === true ? { refreshOnRetry: true } : {}), steps: Array.isArray(value.steps) ? value.steps.filter(isRecord).map(step => {
         if (step.type === 'upload') return { type: 'upload', selector: typeof step.selector === 'string' ? step.selector : '', triggerSelector: typeof step.triggerSelector === 'string' ? step.triggerSelector : '', file: parseOptionalBinding(step.file, `${path}.steps.file`, empty), waitAfterMs: typeof step.waitAfterMs === 'number' ? step.waitAfterMs : 0 }
         if (step.type !== 'type') return step as any
         const normalized = { ...step, inputMode: step.inputMode === 'append' ? 'append' as const : 'replace' as const }

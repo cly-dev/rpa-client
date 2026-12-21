@@ -1,0 +1,136 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RPA 工作台 · 菜单设计稿</title>
+<style>
+:root{color-scheme:light;--ink:#16181e;--muted:#656a78;--line:#e2e4eb;--blue:#3454db;--wash:#f5f6fa}
+*{box-sizing:border-box}body{margin:0;background:#fff;color:var(--ink);font:14px/1.55 "Helvetica Neue",-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+button,input,select,textarea{font:inherit;color:inherit}button{cursor:pointer;border:1px solid var(--line);background:#fff;border-radius:6px;padding:7px 13px}button:hover{background:var(--wash)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+aside{position:fixed;inset:0 auto 0 0;width:210px;border-right:1px solid var(--line);padding:32px 16px 18px;display:flex;flex-direction:column;background:#f8f8fa}.brand{display:flex;align-items:center;gap:11px;padding:0 7px;margin:0 0 33px}.brand strong{font-size:19px;letter-spacing:-.6px}.mark{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:var(--ink);color:#fff;font:inherit}
+.space{width:100%;display:flex;align-items:center;justify-content:space-between;background:white;text-align:left;font-weight:550}.navlabel{color:#717582;font-size:11px;padding:25px 12px 7px;letter-spacing:.09em}aside nav button{width:100%;display:flex;align-items:center;gap:12px;text-align:left;border:0;background:transparent;color:#525766;margin:2px 0;padding:10px 12px}aside nav button.on{color:var(--blue);background:#e9edff;font-weight:650}.ico{display:grid;width:18px;place-items:center}.ico svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}.foot{margin-top:auto;border-top:1px solid var(--line);padding:18px 4px 0;display:flex;align-items:center;gap:10px}.avatar{display:grid;place-items:center;background:#e4e6ef;width:31px;height:31px;border-radius:50%;font-size:12px}.foot small{display:block}
+main{margin-left:210px;padding:0 clamp(22px,3.6vw,72px) 44px}.bar{height:57px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:12px}.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:#5876dd;margin-right:6px}#view{max-width:1500px;margin:auto}header,.row,.actions{display:flex;align-items:center;justify-content:space-between;gap:14px}header{margin:32px 0 24px}h1,h2,h3,p{margin:0}h1{font-size:clamp(30px,2.7vw,43px);line-height:1.24;letter-spacing:-.055em;font-weight:650}h2{font-size:18px;letter-spacing:-.035em}h3{font-size:15px}small,.muted,header p{color:var(--muted)}header p{margin-top:6px;font-size:13px}.primary{background:var(--ink);border-color:var(--ink);color:white;padding:9px 17px}.primary:hover{background:#333744}.link{border:0;background:transparent;color:var(--blue);padding:5px 7px}.metrics{display:grid;grid-template-columns:repeat(4,1fr);border-block:1px solid var(--line);padding:18px 0}.metric{display:grid;grid-template-columns:1fr auto;align-items:center;gap:5px;border:0;border-radius:0;border-right:1px solid var(--line);text-align:left;padding:0 clamp(10px,2vw,32px);background:none}.metric:last-child{border:0}.metric:first-child{padding-left:4px}.metric small{font-size:13px}.metric b{grid-row:2;display:block;font:500 clamp(34px,3.3vw,54px)/1.05 "Helvetica Neue",Arial,sans-serif;letter-spacing:-.055em;font-variant-numeric:tabular-nums}.metric i{color:#969ba9;font-style:normal}.metric:hover b{color:var(--blue)}
+.grid{display:grid;grid-template-columns:1.62fr 1fr;gap:clamp(15px,2.4vw,38px);margin:26px 0}.card{min-width:0;margin:0 0 18px}.grid .card{margin:0}.chartpanel{background:#191c25;color:white;border-radius:10px;padding:19px 22px 12px}.chartpanel small{color:#bec4d6}.plot{width:100%;height:auto;display:block;margin-top:8px}.focus{padding:13px 0}.task{padding:17px 0;border-bottom:1px solid var(--line)}.task small{display:block;margin-top:2px}.pill{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;background:#f0f2f8;color:#454f67;border-radius:4px;font-size:12px}.pill:before{content:'';width:5px;height:5px;border-radius:50%;background:currentColor}.warn{color:#80591f;background:#fbf3e5}.bad{color:#a54743;background:#fbefee}
+.tabs,.filters{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0 18px}.tabs{border-bottom:1px solid var(--line)}.tabs button{border:0;border-bottom:2px solid transparent;background:none;border-radius:0;color:var(--muted);padding:10px 15px}.tabs button.on{color:var(--ink);border-color:var(--ink);font-weight:600}.filters{justify-content:space-between}input,select,textarea{border:1px solid #d9dce5;border-radius:6px;background:#fff;padding:8px 10px}.filters input{width:min(340px,100%)}.listhead{margin-bottom:14px}.tablewrap{overflow-x:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left;font-variant-numeric:tabular-nums}th,td{padding:12px 10px;border-bottom:1px solid var(--line)}th{background:#f7f8fb;color:var(--muted);font-weight:500;font-size:12px}td:first-child{font-weight:580}td:last-child,th:last-child{text-align:right}tbody tr:hover{background:#fafbff}.form{display:grid;gap:14px}.form label{display:grid;gap:5px}dialog{border:1px solid var(--line);border-radius:12px;width:min(560px,94vw);padding:26px;max-height:90vh;box-shadow:0 18px 80px #0f152326}dialog::backdrop{background:#171b274d;backdrop-filter:blur(3px)}dialog header{margin:0 0 22px}dialog footer{display:flex;justify-content:flex-end;gap:8px;margin-top:22px}.trace{border-left:2px solid #a6b3fb;padding:5px 14px;margin:15px 0}.trace p{margin:7px 0}.empty{padding:26px;text-align:center;color:var(--muted)}.preview,.note{padding:16px;background:var(--wash);border-radius:6px}.preview section{background:white;max-width:280px;margin:14px auto;padding:20px}.preview input{width:100%;margin-top:10px}.flow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:16px 0}.flow span{border:1px solid var(--line);padding:8px;border-radius:5px}.stack>*+*{margin-top:12px}
+@media(min-width:1550px){.plot{max-height:220px}}@media(max-width:1000px){aside{width:168px;padding-inline:11px}main{margin-left:168px;padding-inline:20px}.grid{grid-template-columns:1.3fr 1fr}.chartpanel{padding-inline:14px}}@media(max-width:720px){aside{position:static;width:auto;padding:12px;background:white;border:0;border-bottom:1px solid var(--line)}.brand{margin:0 0 8px}.space,.navlabel,.foot{display:none}aside nav{display:flex;overflow:auto}aside nav button{width:auto;white-space:nowrap;padding:5px 9px}.ico{display:none}main{margin:0;padding:0 15px 26px}.bar{height:42px}.bar>span:last-child{font-size:10px}header{margin:20px 0}.grid{grid-template-columns:1fr;margin:18px 0}.metrics{grid-template-columns:repeat(2,1fr);gap:16px 0}.metric:nth-child(even){border:0}.metric:nth-child(3){padding-left:4px}.task{padding:10px 0}}
+
+:root{--blue:#4a526e;--wash:#f5f4f2;--line:#e2e0dd}
+body{background:#fdfcfb}
+aside{background:#f5f4f2}
+aside nav button.on{color:#212127;background:#e9e7e3}
+main{max-width:1660px}
+#view>header{margin:clamp(25px,4vh,48px) 0 26px}
+h1{font-family:inherit;font-weight:600;letter-spacing:.012em}
+.bar{color:#78757a}.dot{background:#747582}
+.tabs button.on{border-bottom-color:#4e4c56}.filters input,.filters select{background:#fff}
+th{background:#f4f3f1}td,th{padding-block:14px}
+.metrics{padding-block:21px}.metric{background:transparent}.metric:hover{background:#f5f4f2}
+.metric b{grid-column:1;letter-spacing:-.05em}.metric i{grid-column:2;grid-row:1/3}
+.queue{margin:26px 0 30px;border-block:1px solid var(--line);background:#f6f5f3;padding:15px 19px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.queue h2{font-size:14px}.queue button{border:0;background:none;padding:2px 0;color:#484652}.queue button:hover{text-decoration:underline}
+.queue em{display:inline-block;width:6px;height:6px;border-radius:50%;background:#ae6659;margin-right:7px}.queue button:last-child em{background:#ad9160}
+.card .listhead{margin:18px 0}.tablewrap{border-top:1px solid var(--line)}
+@media(max-width:720px){.queue{gap:10px;padding:12px}.queue h2{width:100%}.metric b{font-size:32px}}
+
+body{background:#f7f7f9}
+aside{background:#fbfbfc}
+h1{font-family:inherit;font-weight:650;letter-spacing:-.04em}
+.metrics{border:0;padding:0;gap:14px}
+.card,.queue,.tile,.metrics .metric{border:1px solid #e4e5ec;border-radius:11px;background:white;box-shadow:0 3px 10px #1d293906}
+.metrics .metric{min-height:114px;padding:16px 19px}
+.metrics .metric i{grid-row:1;color:#9694ac}
+.metrics .metric b{font-size:34px;color:#2d3040}
+.metrics .metric:hover,.tile:focus-within,.tile:hover{border-color:#c6c2dc;box-shadow:0 5px 16px #35314b0c}
+.queue{margin:16px 0;padding:16px 20px}
+.card{padding:19px 20px}
+.card .listhead,.card .filters{margin:0 0 16px}
+.catalog{margin-bottom:18px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:14px}
+.tile{min-width:0;padding:17px 18px 12px;display:flex;flex-direction:column;gap:11px}
+.tile h3{font-size:17px;letter-spacing:-.02em}
+.tile .meta{color:var(--muted);font-size:12px;margin-top:3px}
+.tile footer{display:flex;align-items:center;justify-content:space-between;border-top:1px solid #ededf1;padding-top:9px;margin-top:auto}
+.tile footer small{font-variant-numeric:tabular-nums}
+.flow-icon{background:#f0eff6;color:#56536d;width:32px;height:32px;display:grid;place-items:center;border-radius:8px;font:600 18px/1 sans-serif}
+@media(max-width:720px){.metrics{gap:9px}.metrics .metric{padding:12px 14px;min-height:96px}.card{padding:14px}}
+ .library-tools,.lib-bulk,.lib-page,.lib-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.library-tools{margin:16px 0}.library-tools input{width:min(260px,100%);margin-right:auto}.lib-actions button,.library-tools button,.lib-page button{font-size:13px}
+.lib-bulk{padding:10px 14px;background:#eeedf4;border-radius:8px;margin-bottom:12px}
+.lib-page{justify-content:flex-end;margin-top:16px;color:var(--muted);font-size:12px}.lib-page span:first-child{margin-right:auto}
+button:disabled{opacity:.45;cursor:default}
+.library-card:has(input:checked){border-color:#9b94ba;background:#fbfaff}
+.lib-check{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}.lib-check input{accent-color:#57506c}
+.lib-menu{position:relative}.lib-menu summary{cursor:pointer;list-style:none;padding:2px 9px;font-weight:bold}.lib-menu summary::-webkit-details-marker{display:none}
+.lib-menu[open]{z-index:2}.lib-menu>div{position:absolute;right:0;top:100%;min-width:150px;padding:5px;background:white;border:1px solid var(--line);border-radius:8px;box-shadow:0 8px 26px #26263920}
+.lib-menu button{display:block;width:100%;border:0;text-align:left;white-space:nowrap}.danger{color:#944640}
+.lib-package{padding:0;list-style:none;max-height:45vh;overflow:auto}.lib-package li{padding:9px 0;border-bottom:1px solid var(--line)}.lib-package small{display:block}
+</style><link rel="stylesheet" href="design.css">
+<aside><div class="brand"><b class="mark" aria-hidden="true"><i></i><i></i><i></i></b><strong>RPA 工作台</strong></div><nav id="nav"></nav><div class="foot"><b class="avatar">陈</b><div>陈琳<small>运营执行机 01</small></div></div></aside>
+<main><div class="bar"><span id="crumb"></span><span class="connection"><i class="dot"></i>本机执行 <span>交互设计稿</span></span></div><div id="view"></div></main>
+<dialog id="panel"><header><h2 id="dt"></h2><button onclick="panel.close()" aria-label="关闭">×</button></header><div id="dc"></div><footer id="df"></footer></dialog>
+<script>
+const menus=['运行看板','流程管理','执行中心','审批列表','AI 配置'],icons=['<path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"/>','<path d="M3 5h7l2 3h9v11H3z"/>','<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 8 6 4-6 4z"/>','<rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 3 3 6-7"/>','<path d="M3 7h8m4 0h6M3 17h2m4 0h12"/><circle cx="13" cy="7" r="2"/><circle cx="7" cy="17" r="2"/>'];let page=0,tab='',q='',status='',pending=true,schedule=true,modelEnabled=true;
+const flows=['无理由工单批量处理','非质量工单处理','登录 PMS','工单图片是否达标'],ver=['v12','v6','v1','v6'];
+const btn=(t,action,cls='link')=>'<button class="'+cls+'" onclick="'+action+'">'+t+'</button>';
+const pill=t=>'<span class="pill '+(/失败/.test(t)?'bad':/待|草稿|暂停/.test(t)?'warn':'')+'">'+t+'</span>';
+const table=(heads,rows)=>'<div class="tablewrap"><table><thead><tr>'+heads.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(rows.length?'':'<p class="empty">没有符合条件的记录</p>')+'</div>';
+function go(n,t=''){resetLibrary();page=n;tab=t;q='';status='';render()}
+function modal(title,body,foot=''){if(panel.open)panel.close();dt.textContent=title;dc.innerHTML=body;df.innerHTML=foot||btn('关闭','panel.close()');panel.showModal()}
+function header(t,desc,action=''){return '<header><div><h1>'+t+'</h1>'+(desc?'<p>'+desc+'</p>':'')+'</div>'+action+'</header>'}
+function tabs(names,n){if(!tab)tab=names[0];return '<div class="tabs">'+names.map(t=>btn(t,'go('+n+',\''+t+'\')',t===tab?'on':'')).join('')+'</div>'}
+function filter(labels){return '<div class="filters"><input aria-label="搜索" placeholder="搜索流程或任务名称" oninput="q=this.value;list()"><select aria-label="状态筛选" onchange="status=this.value;list()"><option value="">全部状态</option>'+labels.map(t=>'<option>'+t+'</option>').join('')+'</select></div>'}
+const executions=[['无理由工单批量处理','定时','运行中','12:30'],['登录 PMS','定时','失败','12:19'],['非质量工单处理','手动','成功','11:46']];
+function records(){return executions.filter(r=>r[0].includes(q)&&(!status||status===r[2])).map(r=>[escapeHtml(r[0]),r[1],pill(r[2]),r[3],btn('查看日志','logs('+executions.indexOf(r)+')')])}
+function logs(i){const r=executions[i];modal('执行详情','<div class="row"><h3>'+escapeHtml(r[0])+'</h3>'+pill(r[2])+'</div><p class="muted">'+r[1]+'触发 · 运营执行机 01 · '+r[3]+'</p><div class="trace"><p>已载入发布版本</p><p>'+ (r[2]==='失败'?'开始节点 · 打开 PMS 登录页':'页面操作 · 读取待处理工单')+'</p><p>'+(r[2]==='失败'?'导航超时 · 已保存页面截图':r[2])+'</p></div>'+(r[2]==='失败'?btn('预览截图','shot('+i+')'):''))
+}
+function shot(i){modal('超时页面预览','<div class="preview"><small>截图布局示意</small><section><h3>PMS 登录</h3><input disabled placeholder="用户账号"><input disabled placeholder="密码"></section></div>',btn('返回日志','logs('+i+')'))}
+function historyWithStatus(value) {
+  go(2,'执行记录')
+  status=value
+  document.querySelector('.filters select').value=value
+  list()
+}
+function dash() {
+  const stats=[['今日执行',executions.length,''],['运行中',executions.filter(r=>r[2]==='运行中').length,'运行中'],['执行成功',executions.filter(r=>r[2]==='成功').length,'成功'],['执行失败',executions.filter(r=>r[2]==='失败').length,'失败']]
+  const metrics=stats.map(([label,count,value])=>{
+    const share=executions.length?Math.round(count/executions.length*100):0
+    const caption=value?'占今日执行 '+share+'%':'定时 '+executions.filter(r=>r[1]==='定时').length+' · 手动 '+executions.filter(r=>r[1]==='手动').length
+    return btn('<small>'+label+'</small><b>'+count+'</b><i aria-hidden="true">↗</i><span class="metric-caption">'+caption+'</span>',"historyWithStatus('"+value+"')",'metric')
+  }).join('')
+  const fail=executions.findIndex(r=>r[2]==='失败')
+  return header('运行看板','12 月 21 日　星期一',btn('启动流程 →',"go(2,'可执行流程')",'primary'))
+    +'<section class="metrics" aria-label="今日运行概况">'+metrics+'</section>'
+    +'<div class="dashboard-body"><section class="card recent"><div class="row listhead"><h2>最近执行</h2>'+btn('查看全部 →',"go(2,'执行记录')")+'</div>'+table(['流程','触发方式','状态','开始时间','操作'],records())+'</section>'
+    +'<section class="card followups"><div class="row listhead"><h2>待跟进</h2><span class="count">'+(Number(fail>=0)+Number(pending))+'</span></div>'
+    +(fail>=0?btn('<small>执行异常</small><strong>登录 PMS</strong><span>导航超时 · 查看日志 ↗</span>','logs('+fail+')','followup failure'):'')
+    +(pending?btn('<small>人工审批</small><strong>客户回复内容确认</strong><span>非质量工单处理 · 审批 ↗</span>','review()','followup'):'')+'</section></div>' 
+}
+function render(){nav.innerHTML=menus.map((m,i)=>btn('<i class="ico"><svg viewBox="0 0 24 24" aria-hidden="true">'+icons[i]+'</svg></i>'+m,'go('+i+')',page===i?'on':'')).join('');crumb.textContent='RPA 工作台　/　'+menus[page];if(!page){view.innerHTML=dash();return}
+if(page===1){libraryView();return}
+const names=[[],['进行中','已归档'],['可执行流程','执行记录','定时任务'],['待我审批','已处理'],[]];
+view.innerHTML=header(menus[page],['','维护草稿、发布版本及子流程依赖。','选择已发布的流程，在指定设备上运行。','核对 AI 生成的内容，决定流程是否继续。','管理流程节点可以调用的模型。'][page],page===1?btn('＋ 新建流程','editFlow(-1)','primary'):page===4?btn('＋ 添加配置','model(true)','primary'):'')+(names[page].length?tabs(names[page],page):'')+'<section class="'+(page===1||page===4||tab==='可执行流程'?'catalog':'card')+'">'+([1,2].includes(page)?filter(page===1?['已发布','草稿']:tab==='执行记录'?['成功','失败','运行中']:tab==='定时任务'?['启用','暂停']:['已发布']):'')+'<div id="rows"></div></section>';list()}
+function tile(title,description,state,icon,details,actions){
+  return '<article class="tile"><div class="row"><span class="flow-icon" aria-hidden="true">'+icon+'</span>'+pill(state)+'</div><div><h3>'+title+'</h3><p class="meta">'+description+'</p></div><footer><small>'+details+'</small><div>'+actions+'</div></footer></article>'
+}
+function flowCards(match,forExecution){
+  const cards=flows.flatMap((name,i)=>{
+    const state=!forExecution&&i===1?'草稿':'已发布'
+    if(!library[i]||library[i].scope!==space||library[i].archived||!ver[i]||!match(name,state))return []
+    const actions=forExecution?btn('定时','scheduleForm('+i+')')+btn('运行 →','launch('+i+')'):btn('查看流程 →','flow('+i+')')
+    return [tile(escapeHtml(name),library[i].kind==='main'?'主流程':'可复用子流程',state,'⌘','已发布 '+ver[i],actions)]
+  })
+  return cards.length?'<div class="tiles">'+cards.join('')+'</div>':'<div class="card empty">没有符合条件的流程</div>'
+}
+function list(){const match=(n,s)=>n.includes(q)&&(!status||s===status);let h=''
+if(page===1){libraryList();return}
+if(page===2){if(tab==='执行记录')h=table(['流程','触发方式','状态','开始时间','操作'],records());else if(tab==='可执行流程')h=flowCards(match,true);else h=table(['流程','触发时间','执行设备','状态','操作'],match(flows[0],schedule?'启用':'暂停')?[[escapeHtml(flows[0]),'每天 12:30','运营执行机 01',pill(schedule?'启用':'暂停'),btn(schedule?'暂停':'启用','schedule=!schedule;list()')+btn('执行记录',"go(2,'执行记录')")]]:[])}
+if(page===3)h=table(['审批事项','关联流程','审批人','状态','操作'],(pending===(tab==='待我审批'))?[['客户回复内容确认',escapeHtml(flows[1]),'当前执行人',pill(pending?'待审批':'已处理'),btn('查看内容','review()')]]:[])
+if(page===4)h='<div class="tiles">'+tile('默认 AI','工单分类与回复',modelEnabled?'启用':'停用','AI','模型 · Qwen',btn('编辑','model(false)')+btn(modelEnabled?'停用':'启用','modelEnabled=!modelEnabled;list()'))+'</div>' 
+rows.innerHTML=h}
+function flow(i){modal(flows[i],'<div class="stack"><p>'+pill(i===1?'草稿':'已发布')+'　正式版本 '+ver[i]+'</p><h3>流程结构</h3><div class="flow"><span>开始</span> → <span>'+ (i<2?'调用 登录 PMS':'页面操作')+'</span> → <span>结束</span></div><p class="note">'+(i<2?'依赖子流程：登录 PMS v1':'供主流程调用')+'</p><small>其他管理操作：复制、移动、导出、归档</small></div>',btn('编辑草稿','editFlow('+i+')')+btn('运行已发布版本','launch('+i+')','primary'))}
+function editFlow(i){modal(i<0?'新建流程':'编辑草稿','<div class="form"><label>流程名<input value="'+(flows[i]||'')+'"></label><label>说明<textarea></textarea></label></div><div class="flow"><span>开始</span> → <span>页面操作</span> → <span>结束</span></div>',btn('返回流程库','panel.close()')+btn('保存草稿示意','panel.close()','primary'))}
+function launch(i){modal('启动流程','<form id="runform" class="form"><h3>'+escapeHtml(flows[i])+'　'+ver[i]+'</h3><label>工单 ID（运行时输入）<input required placeholder="请输入示例工单号"></label><label>执行设备<input value="运营执行机 01" readonly></label><label>浏览器模式<select><option>无头执行</option><option>有窗口执行</option></select></label></form>',btn('取消','panel.close()')+btn('模拟启动','startDemo('+i+')','primary'))}
+function startDemo(i){if(!document.getElementById('runform').reportValidity())return;executions.unshift([flows[i],'手动','运行中','刚刚']);panel.close();go(2,'执行记录')}
+function scheduleForm(i){modal('定时任务','<div class="form"><h3>'+escapeHtml(flows[i])+'</h3><label>执行频率<select><option>每天</option><option>每周</option></select></label><label>执行时间<input type="time" value="12:30"></label><small>由指定执行设备触发，客户端需保持运行。</small></div>',btn('回到定时任务',"panel.close();go(2,'定时任务')"))}
+function review(){modal('客户回复内容确认','<div class="form"><small>非质量工单处理 · 当前执行人</small><label>AI 生成的回复<textarea rows="4">您好，我们已收到退货申请，将为您核对订单并发送下一步退货说明。</textarea></label><label>审批意见<textarea placeholder="可选"></textarea></label></div>',pending?btn('驳回','decide()')+btn('通过并继续','decide()','primary'):btn('关闭','panel.close()'))}
+function decide(){pending=false;panel.close();go(3,'已处理')}
+function model(fresh){modal(fresh?'添加 AI 配置':'编辑 AI 配置','<div class="form"><label>配置名称<input value="'+(fresh?'':'默认 AI')+'"></label><label>模型名称<input value="'+(fresh?'':'Qwen')+'"></label><label>服务地址<input placeholder="https://"></label><label>API Key<input type="password" placeholder="输入或保留已有凭证"></label></div>',btn('取消','panel.close()')+btn('保存示意','panel.close()','primary'))}
+</script><script src="workflow-library.js"></script><script>
+if(location.hash==="#workflows")go(1);else render()
+</script></html>

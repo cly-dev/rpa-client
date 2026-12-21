@@ -203,11 +203,36 @@ function endpoint(baseUrl: string, resource: 'workflows' | 'workspaces' | 'llm-c
   return `${baseUrl.replace(/\/+$/, '')}/${resource}${path}`
 }
 
+type WorkflowRevision = { version: number; stage: string; graph: WorkflowGraph }
+
+const publishedRevisionCache = new Map<string, WorkflowRevision>()
+const publishedRevisionInflight = new Map<string, Promise<WorkflowRevision>>()
+let llmConfigCache: { baseUrl: string; token: string; items: WorkflowLlmConfig[] } | undefined
+let llmConfigInflight: Promise<WorkflowLlmConfig[]> | undefined
+
+function revisionCacheKey(baseUrl: string, id: string, version: number): string {
+  return `${baseUrl}\0${id}\0${version}`
+}
+
+/** Drop cached revisions and AI configs after logout or session expiry. */
+export function clearWorkflowApiCache(): void {
+  publishedRevisionCache.clear()
+  publishedRevisionInflight.clear()
+  llmConfigCache = undefined
+  llmConfigInflight = undefined
+}
+
+function clearLlmConfigCache(): void {
+  llmConfigCache = undefined
+  llmConfigInflight = undefined
+}
+
 async function request<T>(baseUrl: string, resource: 'workflows' | 'workspaces' | 'llm-configs' | 'lists' | 'executions' | 'approvals' | 'webhooks' | 'schedules' | 'dashboard', path: string, init?: RequestInit): Promise<T> {
   let response: Response
   const token = authToken()
   if (!token) {
     expireAuthSession()
+    clearWorkflowApiCache()
     throw new Error('请先登录')
   }
   try {
@@ -221,11 +246,15 @@ async function request<T>(baseUrl: string, resource: 'workflows' | 'workspaces' 
   let body: ApiEnvelope<T>
   try { body = await response.json() as ApiEnvelope<T> }
   catch {
-    if (response.status === 401) expireAuthSession(token)
+    if (response.status === 401) {
+      expireAuthSession(token)
+      clearWorkflowApiCache()
+    }
     throw new Error(`服务端返回无效响应（HTTP ${response.status}）`)
   }
   if (response.status === 401 || body.code === 40100) {
     expireAuthSession(token)
+    clearWorkflowApiCache()
     throw new Error(body.message || '登录已失效，请重新登录')
   }
   if (!response.ok || body.code !== 0) throw new Error(body.message || `请求失败（HTTP ${response.status}）`)
@@ -239,14 +268,24 @@ export function getDashboardSummary(baseUrl: string, workspaceId: string, from: 
 
 /** The editor loads model metadata through the same authenticated client as other business APIs. */
 export async function loadServiceLlmConfigs(baseUrl = RPA_SERVICE_URL): Promise<WorkflowLlmConfig[]> {
-  const items: WorkflowLlmConfig[] = []
-  let page = 1
-  while (true) {
-    const result = await request<{ items: WorkflowLlmConfig[]; total: number }>(baseUrl, 'llm-configs', `?page=${page}&pageSize=100&sort=updatedAt&order=desc`)
-    items.push(...result.items)
-    if (items.length >= result.total || result.items.length === 0) return items
-    page += 1
-  }
+  const token = authToken()
+  if (token && llmConfigCache?.baseUrl === baseUrl && llmConfigCache.token === token) return llmConfigCache.items
+  if (llmConfigInflight !== undefined) return llmConfigInflight
+  llmConfigInflight = (async () => {
+    const items: WorkflowLlmConfig[] = []
+    let page = 1
+    while (true) {
+      const result = await request<{ items: WorkflowLlmConfig[]; total: number }>(baseUrl, 'llm-configs', `?page=${page}&pageSize=100&sort=updatedAt&order=desc`)
+      items.push(...result.items)
+      if (items.length >= result.total || result.items.length === 0) {
+        const currentToken = authToken()
+        if (currentToken) llmConfigCache = { baseUrl, token: currentToken, items }
+        return items
+      }
+      page += 1
+    }
+  })().finally(() => { llmConfigInflight = undefined })
+  return llmConfigInflight
 }
 
 export function listWorkspaces(baseUrl: string): Promise<{ items: WorkspaceItem[] }> {
@@ -353,30 +392,55 @@ export function applyParentVersions(baseUrl: string, id: string, targetVersion: 
 }
 
 export function getWorkflowRevision(baseUrl: string, id: string, version: number): Promise<{ version: number; stage: string; graph: WorkflowGraph }> {
-  return request(baseUrl, 'workflows', `/${encodeURIComponent(id)}/revisions/${version}`)
+  const key = revisionCacheKey(baseUrl, id, version)
+  const cached = publishedRevisionCache.get(key)
+  if (cached !== undefined) return Promise.resolve(cached)
+  const inflight = publishedRevisionInflight.get(key)
+  if (inflight !== undefined) return inflight
+  const pending = request<WorkflowRevision>(baseUrl, 'workflows', `/${encodeURIComponent(id)}/revisions/${version}`).then(result => {
+    if (result.stage === 'published') publishedRevisionCache.set(key, result)
+    return result
+  }).finally(() => { publishedRevisionInflight.delete(key) })
+  publishedRevisionInflight.set(key, pending)
+  return pending
 }
 
 export async function loadSubflowBundle(baseUrl: string, root: WorkflowGraph, maxDepth = 10): Promise<WorkflowGraph[]> {
   const loaded = new Map<string, WorkflowGraph>()
-  const visit = async (graph: WorkflowGraph, ancestry: readonly string[]): Promise<void> => {
-    for (const node of workflowCalls(graph)) {
-      if (node.config.type !== 'call-subflow') continue
-      const { workflowId, workflowVersion } = node.config
-      if (workflowId.trim() === '' || workflowVersion === undefined) throw new Error(`调用子流程节点「${node.name}」尚未选择已发布版本`)
-      if (ancestry.includes(workflowId)) throw new Error(`检测到子流程循环调用：${[...ancestry, workflowId].join(' → ')}`)
-      if (ancestry.length >= maxDepth) throw new Error(`子流程嵌套超过最大层级 ${maxDepth}`)
-      const key = `${workflowId}@${workflowVersion}`
-      let child = loaded.get(key)
-      if (child === undefined) {
-        const revision = await getWorkflowRevision(baseUrl, workflowId, workflowVersion)
-        if (revision.stage !== 'published') throw new Error(`子流程「${revision.graph.name}」v${workflowVersion} 不是已发布版本`)
-        child = revision.graph
-        loaded.set(key, child)
+  let frontier: { graph: WorkflowGraph; ancestry: readonly string[] }[] = [{ graph: root, ancestry: [root.workflowId] }]
+  while (frontier.length > 0) {
+    const pending: { workflowId: string; workflowVersion: number; ancestry: readonly string[] }[] = []
+    for (const item of frontier) {
+      for (const node of workflowCalls(item.graph)) {
+        if (node.config.type !== 'call-subflow') continue
+        const { workflowId, workflowVersion } = node.config
+        if (workflowId.trim() === '' || workflowVersion === undefined) throw new Error(`调用子流程节点「${node.name}」尚未选择已发布版本`)
+        if (item.ancestry.includes(workflowId)) throw new Error(`检测到子流程循环调用：${[...item.ancestry, workflowId].join(' → ')}`)
+        if (item.ancestry.length >= maxDepth) throw new Error(`子流程嵌套超过最大层级 ${maxDepth}`)
+        pending.push({ workflowId, workflowVersion, ancestry: item.ancestry })
       }
-      await visit(child, [...ancestry, workflowId])
     }
+    const missing = [...new Map(pending.filter(item => !loaded.has(`${item.workflowId}@${item.workflowVersion}`)).map(item => [`${item.workflowId}@${item.workflowVersion}`, item])).values()]
+    const revisions = await Promise.all(missing.map(item => getWorkflowRevision(baseUrl, item.workflowId, item.workflowVersion)))
+    for (const [index, item] of missing.entries()) {
+      const revision = revisions[index]
+      if (revision === undefined) throw new Error(`缺少子流程「${item.workflowId}」v${item.workflowVersion}，请重新读取已发布版本`)
+      if (revision.stage !== 'published') throw new Error(`子流程「${revision.graph.name}」v${item.workflowVersion} 不是已发布版本`)
+      loaded.set(`${item.workflowId}@${item.workflowVersion}`, revision.graph)
+    }
+    const next: { graph: WorkflowGraph; ancestry: readonly string[] }[] = []
+    const visited = new Set<string>()
+    for (const item of pending) {
+      const child = loaded.get(`${item.workflowId}@${item.workflowVersion}`)
+      if (child === undefined) throw new Error(`缺少子流程「${item.workflowId}」v${item.workflowVersion}，请重新读取已发布版本`)
+      const ancestry = [...item.ancestry, item.workflowId]
+      const visitKey = `${item.workflowId}@${item.workflowVersion}::${ancestry.join('>')}`
+      if (visited.has(visitKey)) continue
+      visited.add(visitKey)
+      next.push({ graph: child, ancestry })
+    }
+    frontier = next
   }
-  await visit(root, [root.workflowId])
   return [...loaded.values()]
 }
 
@@ -423,17 +487,23 @@ export async function listLlmConfigs(baseUrl: string): Promise<{ items: LlmConfi
   }
 }
 
-export function createLlmConfig(baseUrl: string, config: WorkflowLlmConfig): Promise<LlmConfigItem> {
-  return request(baseUrl, 'llm-configs', '', { method: 'POST', body: JSON.stringify(config) })
+export async function createLlmConfig(baseUrl: string, config: WorkflowLlmConfig): Promise<LlmConfigItem> {
+  const created = await request<LlmConfigItem>(baseUrl, 'llm-configs', '', { method: 'POST', body: JSON.stringify(config) })
+  clearLlmConfigCache()
+  return created
 }
 
-export function updateLlmConfig(baseUrl: string, config: WorkflowLlmConfig): Promise<LlmConfigItem> {
+export async function updateLlmConfig(baseUrl: string, config: WorkflowLlmConfig): Promise<LlmConfigItem> {
   const { id, ...body } = config
-  return request(baseUrl, 'llm-configs', `/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) })
+  const updated = await request<LlmConfigItem>(baseUrl, 'llm-configs', `/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) })
+  clearLlmConfigCache()
+  return updated
 }
 
-export function deleteLlmConfig(baseUrl: string, id: string): Promise<{ id: string }> {
-  return request(baseUrl, 'llm-configs', `/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export async function deleteLlmConfig(baseUrl: string, id: string): Promise<{ id: string }> {
+  const deleted = await request<{ id: string }>(baseUrl, 'llm-configs', `/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  clearLlmConfigCache()
+  return deleted
 }
 
 export function testLlmConfig(baseUrl: string, id: string): Promise<{ ok: true; message: string }> {

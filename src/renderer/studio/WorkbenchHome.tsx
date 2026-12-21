@@ -5,6 +5,7 @@ import { firstPublishIssue } from "@graph/validate.ts";
 import { ExecutionCenter } from "./ExecutionCenter.tsx";
 import { DashboardView } from "./DashboardView.tsx";
 import { Pagination } from "./Pagination.tsx";
+import { WorkflowVersionHistory } from "./WorkflowVersionHistory.tsx";
 import { ClearableNumberInput } from "./ClearableNumberInput.tsx";
 import type { DryRunState } from "@runner/dry-run.ts";
 import { applyParentVersionUpdate, planParentVersionUpdates, type ParentVersionUpdate } from "./dependency-bulk-update.ts";
@@ -82,10 +83,11 @@ function editableLlm(item: LlmConfigItem): WorkflowLlmConfig {
   };
 }
 
-type WorkflowMenuIconKind = "more" | "dependencies" | "copy" | "move" | "publish" | "published" | "archive" | "delete";
+type WorkflowMenuIconKind = "more" | "history" | "dependencies" | "copy" | "move" | "publish" | "published" | "archive" | "delete";
 
 function WorkflowMenuIcon({ kind }: { kind: WorkflowMenuIconKind }): ReactNode {
   if (kind === "more") return <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.35" /><circle cx="10" cy="10" r="1.35" /><circle cx="16" cy="10" r="1.35" /></svg>;
+  if (kind === "history") return <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5" /><path d="M10 6v4l2.5 2" /></svg>;
   if (kind === "dependencies") return <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="5" cy="5" r="2.25" /><circle cx="15" cy="5" r="2.25" /><circle cx="10" cy="15" r="2.25" /><path d="M6.8 6.4 9 12.5M13.2 6.4 11 12.5M7.3 5h5.4" /></svg>;
   if (kind === "copy") return <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="6.5" y="6.5" width="9" height="9" rx="1.6" /><path d="M13.5 6.5V5.2A1.7 1.7 0 0 0 11.8 3.5H5.2a1.7 1.7 0 0 0-1.7 1.7v6.6a1.7 1.7 0 0 0 1.7 1.7h1.3" /></svg>;
   if (kind === "move") return <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 6.2V5A1.5 1.5 0 0 1 5 3.5h3l1.6 1.8H15A1.5 1.5 0 0 1 16.5 6.8v7.7A1.5 1.5 0 0 1 15 16H5a1.5 1.5 0 0 1-1.5-1.5v-2.2M2.8 9.2h9.4m-2.7-2.7 2.7 2.7-2.7 2.7" /></svg>;
@@ -152,6 +154,8 @@ export function WorkbenchHome({
   const [deleteCandidate, setDeleteCandidate] = useState<WorkflowListItem>();
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [actionMenuWorkflowId, setActionMenuWorkflowId] = useState<string>();
+  const workflowActionButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [versionHistoryFlow, setVersionHistoryFlow] = useState<WorkflowListItem>();
   const [dependencyFlow, setDependencyFlow] = useState<WorkflowListItem>();
   const [dependencies, setDependencies] = useState<WorkflowDependencies>();
   const [dependencyLoading, setDependencyLoading] = useState(false);
@@ -1029,11 +1033,12 @@ export function WorkbenchHome({
                         className="workbench-flow-more"
                         aria-label={`打开「${item.name}」操作菜单`}
                         aria-expanded={actionMenuWorkflowId === item.id}
-                        onClick={() => { setActionMenuWorkflowId((current) => current === item.id ? undefined : item.id); }}
+                        onClick={event => { workflowActionButtonRef.current = event.currentTarget; setActionMenuWorkflowId(current => current === item.id ? undefined : item.id); }}
                       >
                         <WorkflowMenuIcon kind="more" />
                       </button>
                       {actionMenuWorkflowId === item.id ? <div className="workbench-flow-menu" role="menu">
+                        <button type="button" role="menuitem" aria-haspopup="dialog" onClick={() => { workflowActionButtonRef.current?.focus(); setActionMenuWorkflowId(undefined); setVersionHistoryFlow(item); }}><WorkflowMenuIcon kind="history" /><span>版本历史</span></button>
                         <button type="button" role="menuitem" onClick={() => { setActionMenuWorkflowId(undefined); void openDependencies(item); }}><WorkflowMenuIcon kind="dependencies" /><span>查看依赖</span></button>
                         {item.status !== 'archived' ? <button type="button" role="menuitem" disabled={copyingWorkflowId !== undefined} onClick={() => { setActionMenuWorkflowId(undefined); void copyFlow(item); }}><WorkflowMenuIcon kind="copy" /><span>{copyingWorkflowId === item.id ? "复制中…" : "复制流程"}</span></button> : null}
                         {item.status !== 'archived' ? <button type="button" role="menuitem" disabled={workspaces.every(space => space.id === item.workspaceId) || movingWorkflowId !== undefined} onClick={() => { setActionMenuWorkflowId(undefined); setMoveTargetWorkspaceId(workspaces.find(space => space.id !== item.workspaceId)?.id ?? ''); setMoveCandidate(item); }}><WorkflowMenuIcon kind="move" /><span>移动到空间</span></button> : null}
@@ -1333,6 +1338,7 @@ export function WorkbenchHome({
             )}
           </section>
         ) : null}
+        {versionHistoryFlow ? <WorkflowVersionHistory key={versionHistoryFlow.id} workflowId={versionHistoryFlow.id} workflowName={versionHistoryFlow.name} onClose={() => setVersionHistoryFlow(undefined)} /> : null}
         {dependencyFlow ? (
           <div className="execution-dialog-backdrop" role="presentation" onClick={() => { if (!dependencyBulkBusy) setDependencyFlow(undefined); }}>
             <section className="execution-dialog workflow-dependency-dialog" role="dialog" aria-modal="true" aria-label="流程依赖关系" onClick={(event) => { event.stopPropagation(); }}>
