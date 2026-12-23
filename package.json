@@ -1,6 +1,6 @@
 {
   "name": "cs-rpa-studio",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "private": true,
   "description": "Local Dify-style RPA studio for generic browser and agent workflows",
   "type": "module",
