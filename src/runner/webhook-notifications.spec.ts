@@ -197,6 +197,79 @@ describe('workflow webhook notifications', () => {
     expect(events[1]?.notificationValues).toEqual({ currentIndex: 1 })
   })
 
+  it('captures each failed serial loop item for notification templates', async () => {
+    const start = createNode('start', { x: 0, y: 0 })
+    const loop = createNode('for-each', { x: 100, y: 0 })
+    const action = createNode('type', { x: 200, y: 0 })
+    const end = createNode('end', { x: 300, y: 0 })
+    const workflow: WorkflowGraph = {
+      workflowId: 'loop-failed-item-fields', name: '循环失败引用当前项', version: 1, entryNodeId: start.id,
+      nodes: [
+        { ...start, config: { type: 'start', url: 'https://example.com' } },
+        { ...loop, config: { ...loop.config, type: 'for-each', collection: { kind: 'literal', value: [{ id: 'WO-1' }, { id: 'WO-2' }] }, declaredVariables: ['id'], onItemError: 'skip', retryCount: 0 }, notifications: { onFailure: true, messageTemplates: { onFailure: '工单-{{item.id}} / {{id}} / {{currentItem.id}}' } } },
+        { ...action, config: { type: 'type', selector: '#field', text: { kind: 'literal', value: 'x' }, path: '' } },
+        end,
+      ],
+      edges: [createEdge(start.id, 'default', loop.id), createEdge(loop.id, 'body', action.id), createEdge(loop.id, 'done', end.id)],
+    }
+    const state = await runBrowser(workflow, {
+      ...noPageDriver,
+      async type() { throw new Error('输入框不可用') },
+    }, { onUpdate() {}, wait: async () => {} })
+    const events = state.logs.filter(line => line.nodeId === loop.id && line.notificationEvent === 'node.failed')
+    expect(events.map(event => event.notificationValues)).toEqual([
+      { 'item.id': 'WO-1', id: 'WO-1', 'currentItem.id': 'WO-1' },
+      { 'item.id': 'WO-2', id: 'WO-2', 'currentItem.id': 'WO-2' },
+    ])
+  })
+
+  it('captures each failed window-loop item for notification templates', async () => {
+    const start = { ...createNode('start', { x: 0, y: 0 }), id: 'start', config: { type: 'start' as const, url: 'https://example.test/main' } }
+    const loop = {
+      ...createNode('for-each', { x: 0, y: 0 }), id: 'loop',
+      config: {
+        type: 'for-each' as const,
+        collection: { kind: 'literal' as const, value: [{ id: 'WO-1' }, { id: 'WO-2' }] },
+        itemVar: 'item', indexVar: 'index', declaredVariables: ['id'], maxItems: 2, retryCount: 0, onItemError: 'skip' as const,
+        windowExecution: { concurrency: 2, retryCount: 0, outputName: 'loopResults', collectVariables: [] },
+      },
+      notifications: { onFailure: true, messageTemplates: { onFailure: '工单-{{item.id}} / {{id}} / {{currentItem.id}}' } },
+    }
+    const open = { ...createNode('open-page', { x: 0, y: 0 }), id: 'open', config: { type: 'open-page' as const, url: 'https://example.test/{{item.id}}' } }
+    const click = { ...createNode('click', { x: 0, y: 0 }), id: 'click', config: { type: 'click' as const, selector: '#fail' } }
+    const next = { ...createNode('continue-loop', { x: 0, y: 0 }), id: 'continue' }
+    const end = { ...createNode('end', { x: 0, y: 0 }), id: 'end' }
+    const workflow: WorkflowGraph = {
+      workflowId: 'window-loop-failed-item', name: '多窗口失败引用当前项', version: 1, entryNodeId: start.id,
+      nodes: [start, loop, open, click, next, end],
+      edges: [
+        createEdge('start', 'default', 'loop'), createEdge('loop', 'body', 'open'), createEdge('loop', 'done', 'end'),
+        createEdge('open', 'default', 'click'), createEdge('click', 'default', 'continue'),
+      ],
+    }
+    const state = await runBrowser(workflow, {
+      ...noPageDriver,
+      currentUrl: () => 'https://example.test/main',
+      async prepareLoopWindows() {
+        return async () => ({
+          driver: {
+            async openPage() {},
+            currentUrl: () => 'https://example.test/item',
+            async click() { throw new Error('按钮不可用') },
+            async waitFor() {}, async type() {}, async extract() { return '' },
+          },
+          async close() {},
+        })
+      },
+    }, { onUpdate() {}, wait: async () => {} })
+    const events = state.logs.filter(line => line.nodeId === loop.id && line.notificationEvent === 'node.failed')
+    expect(events).toHaveLength(2)
+    expect(events.map(event => event.notificationValues)).toEqual(expect.arrayContaining([
+      { 'item.id': 'WO-1', id: 'WO-1', 'currentItem.id': 'WO-1' },
+      { 'item.id': 'WO-2', id: 'WO-2', 'currentItem.id': 'WO-2' },
+    ]))
+  })
+
   it('reports completed loop item counts in a notification on the done exit', async () => {
     const start = createNode('start', { x: 0, y: 0 })
     const loop = createNode('for-each', { x: 100, y: 0 })

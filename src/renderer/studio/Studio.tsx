@@ -43,6 +43,7 @@ import { normalizeNotificationNodes } from '@graph/notification-node.ts'
 import { runDry, type DryRunState } from '@runner/dry-run.ts'
 import { workflowNeedsStartUrl } from '@runner/page-requirement.ts'
 import { FlowNode } from './FlowNode.tsx'
+import { CanvasNodeMeasurements } from './CanvasNodeMeasurements.tsx'
 import { layoutMeasurements, recordNodeMeasurements, toFlowNodes, type NodeSize } from './flow-nodes.ts'
 import { loopRegions } from './loop-regions.ts'
 import { Palette, readPaletteType } from './Palette.tsx'
@@ -1327,6 +1328,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
             fitView
             deleteKeyCode={null}
           >
+            <CanvasNodeMeasurements />
             <Background gap={18} size={1} />
             <ViewportPortal>
               {canvasLoopRegions.map(region => <div key={region.id} className="canvas-loop-region" style={{ left: region.x, top: region.y, width: region.width, height: region.height }}><span title={region.name}>循环体 · {region.name}</span></div>)}

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { createNode, createEdge } from './mutate.ts'
-import { availableVariableNames, nodeOutputDefinitions, nodeDeclaredVariables, nodeVariableNames } from './workflow-variables.ts'
+import { availableVariableNames, nodeOutputDefinitions, nodeDeclaredVariables, nodeVariableNames, loopScopeVariableNames } from './workflow-variables.ts'
 import { availableVariables as notificationAndRequestVariables } from '../renderer/studio/RequestBodyEditor.tsx'
 import { validateGraph } from './validate.ts'
 import type { WorkflowGraph, WorkflowNode } from './types.ts'
@@ -14,6 +14,11 @@ it('keeps output bindings separate from mapped runtime variable names', () => {
   expect(nodeOutputDefinitions(request)).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'response', variableName: 'order', type: 'object/array' })]))
   expect(nodeDeclaredVariables(request)).toEqual([{ name: 'order', type: 'object/array' }])
   expect(nodeVariableNames(request)).toEqual(['order', 'raw', 'total'])
+})
+
+it('lists the current loop item fields for loop-header notifications', () => {
+  const loop = { ...createNode('for-each', { x: 0, y: 0 }), config: { type: 'for-each' as const, collection: { kind: 'literal' as const, value: [{ id: 'WO-1', status: 'open' }] }, itemVar: 'item', indexVar: 'index', declaredVariables: ['id'], maxItems: 10, retryCount: 0, onItemError: 'skip' as const } }
+  expect(loopScopeVariableNames(loop)).toEqual(expect.arrayContaining(['item', 'item.id', 'item.status', 'currentItem.id', 'id', 'index', 'currentIndex']))
 })
 
 it('shows only reachable upstream variables and preserves configured object field paths', () => {

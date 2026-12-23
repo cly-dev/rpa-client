@@ -2,7 +2,7 @@ import { RichTextField } from './RichTextField.tsx'
 import { emptyTaskGraph } from '@graph/parallel-structure.ts'
 import { expandSubflows } from '@graph/expand-subflows.ts'
 import { completeOverwriteOutput } from '@graph/output-saving.ts'
-import { nodeOutputDefinitions as nodeDataOutputs, availableVariableNames, nodeVariableNames } from '@graph/workflow-variables.ts'
+import { nodeOutputDefinitions as nodeDataOutputs, availableVariableNames, nodeVariableNames, loopScopeVariableNames } from '@graph/workflow-variables.ts'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { approvalOutputName, validApprovalOutputName } from '@graph/approval-outputs.ts'
 import { NODE_CATALOG, newId } from '@graph/catalog.ts'
@@ -138,7 +138,7 @@ export function Properties({ graph, node, onEditTask, extraVariables = [], disab
         }} />启用 Webhook</label></div>
         {notificationEnabled ? <>
           <p className="properties-hint">选择一个或多个流程 Webhook 目标；仅执行中心运行已发布版本时发送。</p><NotificationSummary node={node} onChange={onChange} />
-          {node.type === 'for-each' ? <p className="properties-hint">开启后，循环体每一轮执行失败都会生成通知，按所选发送方式投递；失败策略为“跳过”时，后续轮次若再次失败也会分别通知。通知内容可使用 {'{{event.message}}'} 获取轮次、失败节点和原因。</p> : null}
+          {node.type === 'for-each' ? <p className="properties-hint">开启后，循环体每一轮执行失败都会生成通知，按所选发送方式投递；失败策略为“跳过”时，后续轮次若再次失败也会分别通知。通知内容可使用 {'{{event.message}}'} 获取轮次、失败节点和原因，也可引用失败那一轮的当前项，例如 {'{{item.id}}'}、{'{{currentItem.id}}'}，或循环里声明的字段如 {'{{id}}'}。</p> : null}
           {hasNotificationTrigger && webhookDestinations(graph.webhook).length === 0 ? <p className="properties-hint node-notification-warning">已启用节点通知，请在右上角「更多操作 → Webhook 通知设置」填写地址后发布。</p> : null}
           {notificationOptions.map(({ trigger, label }) => {
             const checked = node.notifications?.[trigger] === true
@@ -149,7 +149,7 @@ export function Properties({ graph, node, onEditTask, extraVariables = [], disab
               {checked ? <NotificationTargets graph={graph} node={node} trigger={trigger} onChange={onChange} /> : null}
               {checked && (graph.webhook?.provider ?? 'dingtalk') === 'dingtalk' ? <div className="node-notification-message">
                 <label>{label}通知内容<RichTextField label={`${label}通知内容`} value={template} placeholder="留空则使用系统默认文案" onChange={value => { onChange(node.id, { notifications: { ...node.notifications, messageTemplates: { ...node.notifications?.messageTemplates, [trigger]: value } } }) }} /></label>
-                <div className="node-notification-edit-tools"><p className="properties-hint">支持 {'{{inputs.orderId}}'}、{'{{event.message}}'} 等变量，发送时自动拼接流程前缀。</p><select aria-label={`插入${label}通知变量`} value="" onChange={event => { if (event.target.value) onChange(node.id, { notifications: { ...node.notifications, messageTemplates: { ...node.notifications?.messageTemplates, [trigger]: `${template}{{${event.target.value}}}` } } }) }}><option value="">＋ 插入变量</option><option value="event.node.name">节点名称</option><option value="event.message">事件说明</option>{availableVariables(graph, node.id, subflowVariableNames).map(name => <option key={name} value={name}>{name}</option>)}</select></div>
+                <div className="node-notification-edit-tools"><p className="properties-hint">支持 {'{{inputs.orderId}}'}、{'{{event.message}}'} 等变量，发送时自动拼接流程前缀。{node.type === 'for-each' ? '循环失败通知还可以引用该轮当前项。' : ''}</p><select aria-label={`插入${label}通知变量`} value="" onChange={event => { if (event.target.value) onChange(node.id, { notifications: { ...node.notifications, messageTemplates: { ...node.notifications?.messageTemplates, [trigger]: `${template}{{${event.target.value}}}` } } }) }}><option value="">＋ 插入变量</option><option value="event.node.name">节点名称</option><option value="event.message">事件说明</option>{availableVariables(graph, node.id, [...subflowVariableNames, ...loopScopeVariableNames(node)]).map(name => <option key={name} value={name}>{name}</option>)}</select></div>
                 {templateError ? <p className="webhook-body-error">{templateError}</p> : null}
                 <NotificationTests graph={graph} node={node} trigger={trigger} template={template} />
               </div> : null}

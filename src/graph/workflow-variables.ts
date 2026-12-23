@@ -89,6 +89,20 @@ function nestedNames(root: string, value: JsonValue | undefined, depth = 0): str
   return entries.flatMap(([key, item]) => { const path = key.startsWith('[') ? `${root}${key}` : `${root}.${key}`; return [path, ...nestedNames(path, item, depth + 1)] })
 }
 
+/** Loop-header variables that exist only while the current item is running. */
+export function loopScopeVariableNames(node: WorkflowNode): string[] {
+  if (node.config.type !== 'for-each') return []
+  const itemVar = node.config.itemVar.trim() || 'item'
+  const indexVar = node.config.indexVar.trim() || 'index'
+  const sample = node.config.collection.kind === 'literal' && Array.isArray(node.config.collection.value) ? node.config.collection.value[0] : undefined
+  return unique([
+    'currentItem', 'currentIndex', 'item', 'index', itemVar, indexVar, ...(node.config.declaredVariables ?? []),
+    ...nestedNames('currentItem', sample),
+    ...nestedNames(itemVar, sample),
+    ...(itemVar === 'item' ? [] : nestedNames('item', sample)),
+  ])
+}
+
 /** All pickers use this collector; nodeId restricts results to reachable predecessors. */
 export function availableVariableNames(graph: WorkflowGraph, nodeId: string, extras: readonly string[] = [], options: { includeInputs?: boolean } = {}): string[] {
   const before = upstreamNodes(graph, nodeId)

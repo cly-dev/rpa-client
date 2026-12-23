@@ -4,6 +4,7 @@ import type { ValidationIssue } from '@graph/types.ts'
 import type { DryRunState } from '@runner/dry-run.ts'
 import { copyTextToClipboard } from './clipboard.ts'
 import { executionEventTone } from './execution-message.ts'
+import { LoopLogTabs } from './LoopLogTabs.tsx'
 
 interface Props {
   readonly issues: readonly ValidationIssue[]
@@ -28,17 +29,11 @@ export function formatRunLogs(run: DryRunState): string {
 export function RunPanel({ issues, run, expandRequest = 0 }: Props): ReactNode {
   const [collapsed, setCollapsed] = useState(false)
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
-  const logRef = useRef<HTMLOListElement>(null)
-  const followLogs = useRef(true)
   const statuses = Object.values(run?.nodes ?? {})
   const completed = statuses.filter(status => status === 'succeeded').length
   const failed = statuses.filter(status => status === 'failed' || status === 'waiting-user').length
   const currentNodeName = run?.currentNodeId === undefined ? undefined
     : [...run.logs].reverse().find(line => line.nodeId === run.currentNodeId)?.nodeName
-
-  useEffect(() => {
-    if (!collapsed && followLogs.current && logRef.current !== null) logRef.current.scrollTop = logRef.current.scrollHeight
-  }, [collapsed, run?.logs.length])
 
   useEffect(() => {
     if (expandRequest > 0) setCollapsed(false)
@@ -78,15 +73,30 @@ export function RunPanel({ issues, run, expandRequest = 0 }: Props): ReactNode {
         </aside>
         <div className="run-panel-log-area">
           <div className="run-panel-log-header"><h3>运行日志</h3><div className="run-panel-log-actions"><span>{run?.logs.length ?? 0} 条</span><button type="button" disabled={run === undefined || run.logs.length === 0} onClick={() => { if (run !== undefined) void copyTextToClipboard(formatRunLogs(run)).then(() => { setCopyStatus('copied') }).catch(() => { setCopyStatus('failed') }) }}>{copyStatus === 'copied' ? '已复制' : copyStatus === 'failed' ? '复制失败' : '复制日志'}</button></div></div>
-          {run === undefined || run.logs.length === 0 ? <div className="run-panel-empty">运行流程后，节点执行记录会显示在这里。</div> : <ol className="run-log" ref={logRef} onScroll={event => { const element = event.currentTarget; followLogs.current = element.scrollHeight - element.scrollTop - element.clientHeight < 32 }}>
-            {run.logs.map((line, index) => <li key={`${line.at}-${index}`} className={`is-${executionEventTone(line.message)}`}>
-              <time dateTime={new Date(line.at).toISOString()}>{new Date(line.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
-              <span className="run-log-node" title={line.nodeName || '运行'}>{line.nodeName || '运行'}</span>
-              <span className="run-log-message">{line.message}</span>
-            </li>)}
-          </ol>}
+          {run === undefined || run.logs.length === 0
+            ? <div className="run-panel-empty">运行流程后，节点执行记录会显示在这里。</div>
+            : <LoopLogTabs logs={run.logs} followLatest>
+              {(logs, key) => <RunLogList key={key} logs={logs} />}
+            </LoopLogTabs>}
         </div>
       </div> : null}
     </section>
   )
+}
+
+function RunLogList({ logs }: { logs: DryRunState['logs'] }): ReactNode {
+  const logRef = useRef<HTMLOListElement>(null)
+  const followLogs = useRef(true)
+  useEffect(() => {
+    if (followLogs.current && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight
+  }, [logs.length])
+
+  if (logs.length === 0) return <div className="run-panel-empty">此页暂无日志</div>
+  return <ol className="run-log" ref={logRef} onScroll={event => { const element = event.currentTarget; followLogs.current = element.scrollHeight - element.scrollTop - element.clientHeight < 32 }}>
+    {logs.map((line, index) => <li key={`${line.at}-${index}`} className={`is-${executionEventTone(line.message)}`}>
+      <time dateTime={new Date(line.at).toISOString()}>{new Date(line.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
+      <span className="run-log-node" title={line.nodeName || '运行'}>{line.nodeName || '运行'}</span>
+      <span className="run-log-message">{line.message}</span>
+    </li>)}
+  </ol>
 }

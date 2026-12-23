@@ -1264,7 +1264,7 @@ async function runBrowserGraph(
     context.variables.successCount = latestLoopCounts.successCount
     context.variables.failureCount = latestLoopCounts.failureCount
   }
-  const notificationValuesFor = (nodeId: string, event?: NonNullable<import('./walk.ts').RunLogLine['notificationEvent']>): Record<string, import('@graph/types.ts').JsonValue> => {
+  const notificationValuesFor = (nodeId: string, event?: NonNullable<import('./walk.ts').RunLogLine['notificationEvent']>, scope: WorkflowContext = context): Record<string, import('@graph/types.ts').JsonValue> => {
     const node = runnableGraph.nodes.find(item => item.id === nodeId)
     const nodeParts = nodeId.split('::')
     const marker = nodeParts.at(-2)
@@ -1296,7 +1296,7 @@ async function runBrowserGraph(
         ? `subflow_${callNodeId.replace(/[^A-Za-z0-9_]/g, '_')}_${inputName.replace(/[^A-Za-z0-9_]/g, '_')}`
         : undefined
       const resolvedPath = alias === undefined ? path : `${alias}${path.slice(7 + inputName.length)}`
-      const value = resolveExpression(`{{${resolvedPath}}}`, context)
+      const value = resolveExpression(`{{${resolvedPath}}}`, scope)
       const size = JSON.stringify(value).length
       if (size > 4_096 || totalLength + size > 16_384) continue
       values[path] = value
@@ -1434,6 +1434,7 @@ async function runBrowserGraph(
         },
         debugTarget,
         handlers.registerWindowApproval,
+        notificationValuesFor,
       )
       const progress = windowLoops[node.id]!
       setLoopCounts(context, node.id, progress.succeeded, progress.failed)

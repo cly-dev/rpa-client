@@ -2,6 +2,7 @@ import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App.tsx'
 import './styles.css'
+import './studio/workbench.css'
 
 class MountErrorBoundary extends Component<{ readonly children: ReactNode }, { error?: string }> {
   override state: { error?: string } = {}

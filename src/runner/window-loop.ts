@@ -1,11 +1,29 @@
 import type { ApprovalDecision, ApprovalPrompt, ForEachConfig, JsonValue, WorkflowNode, WindowLoopConfig } from '@graph/types.ts'
 import type { BrowserDriver } from './browser-run.ts'
-import { resolveBindingInContext, type WorkflowContext } from './context.ts'
+import { walkJsonPath } from './bindings.ts'
+import { assignVariable, resolveBindingInContext, type WorkflowContext } from './context.ts'
 import { safeErrorMessage } from './error-message.ts'
 import type { RunHandlers, RunLogLine, RunState, StepResult, WindowLoopProgress } from './walk.ts'
 
 type ItemStatus = 'pending' | 'running' | 'waitingApproval' | 'succeeded' | 'failed' | 'skipped'
 type ItemResult = { index: number; status: ItemStatus; attempts: number; outputs: Record<string, JsonValue>; approvalDecision?: string; error?: string }
+
+function applyLoopVariables(context: WorkflowContext, config: ForEachConfig, item: JsonValue, index: number): void {
+  assignVariable(context, config.itemVar.trim() || 'item', item)
+  assignVariable(context, config.indexVar.trim() || 'index', index)
+  assignVariable(context, 'currentItem', item)
+  assignVariable(context, 'currentIndex', index)
+  for (const name of config.declaredVariables ?? []) if (name.trim() !== '') assignVariable(context, name, walkJsonPath(item, name))
+}
+
+function iterationScope(base: WorkflowContext, state?: RunState): WorkflowContext {
+  return {
+    ...base,
+    variables: { ...(state?.variables ?? base.variables) },
+    outputs: { ...base.outputs, ...(state?.outputs ?? {}) },
+    page: { ...base.page, ...(state?.page ?? {}) },
+  }
+}
 
 export interface WindowIteration {
   readonly item: JsonValue
@@ -56,10 +74,12 @@ export async function executeWindowLoop(
   onProgress: (progress: WindowLoopProgress, logs: readonly RunLogLine[]) => void,
   stopAfterNodeId?: string,
   registerApproval?: RunHandlers['registerWindowApproval'],
+  notificationValuesFor?: (nodeId: string, event: NonNullable<RunLogLine['notificationEvent']>, scope: WorkflowContext) => Readonly<Record<string, JsonValue>>,
 ): Promise<StepResult> {
   const windows = node.config.windowExecution
   const snapshot = structuredClone(context)
   const results: ItemResult[] = items.map((_, index) => ({ index, status: 'pending', attempts: 0, outputs: {} }))
+  const scopes = new Map<number, WorkflowContext>()
   let counts: WindowLoopProgress = { nodeName: node.name, total: items.length, pending: items.length, running: 0, waitingApproval: 0, succeeded: 0, failed: 0, skipped: 0 }
   let stopDispatch = false
   let reachedTarget = false
@@ -73,10 +93,14 @@ export async function executeWindowLoop(
     counts = { ...counts, [result.status]: counts[result.status] - 1, [status]: counts[status] + 1 }
     result.status = status
   }
-  const log = (message: string, failed = false): RunLogLine => ({
-    at: Date.now(), nodeId: node.id, nodeName: node.name, message,
-    ...(failed && node.notifications?.enabled !== false && node.notifications?.onFailure ? { notificationEvent: 'node.failed' as const } : {}),
-  })
+  const log = (message: string, failed = false, scope?: WorkflowContext): RunLogLine => {
+    const notificationEvent = failed && node.notifications?.enabled !== false && node.notifications?.onFailure ? 'node.failed' as const : undefined
+    return {
+      at: Date.now(), nodeId: node.id, nodeName: node.name, message,
+      ...(notificationEvent ? { notificationEvent } : {}),
+      ...(notificationEvent && scope && notificationValuesFor ? { notificationValues: notificationValuesFor(node.id, notificationEvent, scope) } : {}),
+    }
+  }
 
   report()
   if (items.length > 0) {
@@ -90,6 +114,8 @@ export async function executeWindowLoop(
       for (let attempt = 1; attempt <= windows.retryCount + 1; attempt += 1) {
         const item = structuredClone(items[result.index] ?? null)
         const itemContext = structuredClone(snapshot)
+        applyLoopVariables(itemContext, node.config, item, result.index)
+        scopes.set(result.index, itemContext)
         let resume: WindowIteration['resume']
         try {
           while (true) {
@@ -120,6 +146,7 @@ export async function executeWindowLoop(
                 item, index: result.index, context: itemContext, driver: window.driver, controller, resume,
                 onApprovalDecision: decision => { result.approvalDecision = decision },
                 onUpdate: state => {
+                  scopes.set(result.index, iterationScope(itemContext, state))
                   if (state.status === 'waiting-approval') {
                     approvalReached = true
                     if (!state.suspendedApproval) updateStatus(result, 'waitingApproval')
@@ -132,6 +159,7 @@ export async function executeWindowLoop(
                 },
               })
               signal?.throwIfAborted()
+              scopes.set(result.index, iterationScope(itemContext, state))
               if (state.suspendedApproval) {
                 approvalReached = true
                 prompt = state.suspendedApproval
@@ -182,7 +210,7 @@ export async function executeWindowLoop(
       }
       updateStatus(result, 'failed')
       if (node.config.onItemError === 'stop') stopDispatch = true
-      report([log(`${prefix}执行失败：${result.error}`, true)])
+      report([log(`${prefix}执行失败：${result.error}`, true, scopes.get(result.index))])
     }
 
     const settled = await Promise.allSettled(results.map(runItem))
@@ -192,7 +220,7 @@ export async function executeWindowLoop(
     report()
   }
   const outputs = {
-    [windows.outputName]: results.map(result => ({ ...result })),
+    [windows.outputName]: results.map(({ index, status, attempts, outputs, approvalDecision, error }) => ({ index, status, attempts, outputs, ...(approvalDecision ? { approvalDecision } : {}), ...(error ? { error } : {}) })),
     successCount: counts.succeeded,
     failureCount: counts.failed,
   }

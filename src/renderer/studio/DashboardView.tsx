@@ -60,7 +60,7 @@ export function DashboardView({ workspaceId, workspaceName, onOpenHistory, onOpe
 
   return <section className="workbench-content dashboard-view">
     <div className="workbench-page-heading dashboard-heading">
-      <div><span className="eyebrow">OVERVIEW</span><h1>运行看板</h1><p>{workspaceName} · 今日数据按本机时区统计；执行数据每分钟自动刷新</p></div>
+      <div><h1>运行看板</h1><p>{workspaceName} · 今日数据按本机时区统计；执行数据每分钟自动刷新</p></div>
       <button type="button" className="dashboard-refresh" disabled={loading} onClick={() => setReloadKey(key => key + 1)}>{loading ? '读取中…' : '刷新数据'}</button>
     </div>
     {error ? <div className="dashboard-error" role="alert">{error}<button type="button" onClick={() => setReloadKey(key => key + 1)}>重试</button></div> : null}

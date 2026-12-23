@@ -1,4 +1,5 @@
 import { ExecutionLogMessage } from './ExecutionLogMessage.tsx'
+import { LoopLogTabs } from './LoopLogTabs.tsx';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { firstIssue } from "@graph/validate.ts";
 import type {
@@ -890,9 +891,6 @@ export function ExecutionCenter({
     <section className="workbench-content execution-center">
       <div className="workbench-page-heading">
         <div>
-          <span className="eyebrow">
-            {approvalOnly ? "APPROVAL TASKS" : "LOCAL RUNNER"}
-          </span>
           <h1>{approvalOnly ? "审批列表" : "执行中心"}</h1>
           <p>
             {approvalOnly
@@ -976,28 +974,31 @@ export function ExecutionCenter({
           ) : (
             <div className="workbench-flow-grid">
               {filteredFlows.map((flow) => (
-                <article className="workbench-flow-card" key={flow.id}>
-                  <div className="execution-flow-card">
-                    <span className="workbench-flow-icon">▶</span>
-                    <strong>{flow.name}</strong>
-                    <small>
-                      {workspaces.find(item => item.id === flow.workspaceId)?.name ?? flow.workspaceId} · 已发布版本 v{flow.publishedVersion}
-                      {flow.status === "draft" ? " · 有未发布草稿" : ""}
-                    </small>
-                    <div className="execution-flow-actions">
-                      <button
-                        type="button"
-                        className="workbench-primary"
-                        disabled={launching || live?.record.status === "running"}
-                        onClick={() => {
-                          void openLaunch(flow);
-                        }}
-                      >
-                        选择并执行
-                      </button>
-                      <button type="button" className="execution-schedule-create" disabled={launching} onClick={() => { void openLaunch(flow, 'schedule'); }}><ScheduleActionIcon kind="clock" />定时执行</button>
+                <article className="workbench-flow-card execution-flow-card" key={flow.id}>
+                  <div className="execution-flow-identity">
+                    <span className="workbench-flow-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3z M10 9l5 3-5 3z" /></svg></span>
+                    <div>
+                      <strong>{flow.name}</strong>
+                      <small>{workspaces.find(item => item.id === flow.workspaceId)?.name ?? flow.workspaceId}</small>
+                      <div className="execution-flow-version">
+                        <span>已发布 v{flow.publishedVersion}</span>
+                        {flow.status === "draft" ? <small>有未发布草稿</small> : null}
+                      </div>
                     </div>
                   </div>
+                  <footer className="execution-flow-actions">
+                    <button type="button" className="execution-schedule-create" disabled={launching} onClick={() => { void openLaunch(flow, 'schedule'); }}><ScheduleActionIcon kind="clock" />定时执行</button>
+                    <button
+                      type="button"
+                      className="workbench-primary"
+                      disabled={launching || live?.record.status === "running"}
+                      onClick={() => {
+                        void openLaunch(flow);
+                      }}
+                    >
+                      选择并执行
+                    </button>
+                  </footer>
                 </article>
               ))}
             </div>
@@ -1549,13 +1550,15 @@ export function ExecutionCenter({
               ) : (detail.events ?? []).length === 0 ? (
                 <p>暂无节点日志</p>
               ) : (
-                detail.events?.map((event) => (
-                  <article key={event.sequence} className={`is-${executionEventTone(event.message)}`}>
-                    <time>{new Date(event.at).toLocaleTimeString()}</time>
-                    <strong>{event.nodeName}</strong>
-                    <p><ExecutionLogMessage message={event.message} /></p>
-                  </article>
-                ))
+                <LoopLogTabs key={detail.id} logs={detail.events ?? []} followLatest={detail.status === 'running' || detail.status === 'waiting_approval'}>
+                  {events => events.length === 0 ? <p>此页暂无日志</p> : events.map(event => (
+                    <article key={event.sequence} className={`is-${executionEventTone(event.message)}`}>
+                      <time>{new Date(event.at).toLocaleTimeString()}</time>
+                      <strong>{event.nodeName}</strong>
+                      <p><ExecutionLogMessage message={event.message} /></p>
+                    </article>
+                  ))}
+                </LoopLogTabs>
               )}
             </div>
             <footer>

@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react'
 import type { DryRunState } from '@runner/dry-run.ts'
 import type { ExecutionEvent, ExecutionRecord, ExecutionStatus } from '../workflow-api.ts'
 import { executionEventTone } from './execution-message.ts'
+import { LoopLogTabs } from './LoopLogTabs.tsx'
 
 interface Props {
   readonly record: ExecutionRecord
@@ -29,7 +30,6 @@ export function LiveExecutionPanel({ record, state, events, error, onOpenDetail,
   const [showAll, setShowAll] = useState(false)
   const status = displayStatus(record, state)
   const active = status === 'running' || status === 'waiting_approval'
-  const visibleEvents = showAll ? events : events.slice(-8)
   const currentNode = state?.currentNodeId === undefined ? undefined : [...events].reverse().find(event => event.nodeId === state.currentNodeId)?.nodeName
   const visited = Object.values(state?.nodes ?? {}).filter(nodeStatus => nodeStatus !== 'pending' && nodeStatus !== 'skipped').length
 
@@ -58,14 +58,22 @@ export function LiveExecutionPanel({ record, state, events, error, onOpenDetail,
     <ParallelTaskProgress run={state} />
     <WindowLoopProgress run={state} />
     <section className="execution-live-log-section" aria-label="实时运行日志">
-      <div className="execution-live-log-heading"><h3>实时日志</h3>{events.length > 8 ? <button type="button" onClick={() => { setShowAll(value => !value) }}>{showAll ? '只看最近 8 条' : `查看全部 ${events.length} 条`}</button> : null}</div>
-      {visibleEvents.length === 0 ? <p className="execution-live-empty">正在准备本机浏览器与运行环境，节点日志会实时显示在这里。</p> : <ol className={`execution-live-logs${showAll ? ' is-expanded' : ''}`}>
-        {visibleEvents.map(event => <li key={event.sequence} className={`is-${executionEventTone(event.message)}`}>
-          <time dateTime={new Date(event.at).toISOString()}>{new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
-          <strong title={event.nodeName || '流程'}>{event.nodeName || '流程'}</strong>
-          <span><ExecutionLogMessage message={event.message} /></span>
-        </li>)}
-      </ol>}
+      <LoopLogTabs key={record.id} logs={events} followLatest heading={visibleEvents =>
+        <div className="execution-live-log-heading">
+          <h3>实时日志</h3>
+          {visibleEvents.length > 8 ? <button type="button" onClick={() => { setShowAll(value => !value) }}>{showAll ? '只看最近 8 条' : `查看本页全部 ${visibleEvents.length} 条`}</button> : null}
+        </div>
+      }>
+        {visibleEvents => <>
+          {visibleEvents.length === 0 ? <p className="execution-live-empty">{events.length === 0 ? '正在准备本机浏览器与运行环境，节点日志会实时显示在这里。' : '此页暂无日志'}</p> : <ol className={`execution-live-logs${showAll ? ' is-expanded' : ''}`}>
+            {(showAll ? visibleEvents : visibleEvents.slice(-8)).map(event => <li key={event.sequence} className={`is-${executionEventTone(event.message)}`}>
+              <time dateTime={new Date(event.at).toISOString()}>{new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false })}</time>
+              <strong title={event.nodeName || '流程'}>{event.nodeName || '流程'}</strong>
+              <span><ExecutionLogMessage message={event.message} /></span>
+            </li>)}
+          </ol>}
+        </>}
+      </LoopLogTabs>
     </section>
     <footer><button type="button" onClick={onOpenDetail}>查看执行详情</button>{!active ? <span>执行记录已保留在下方列表</span> : null}</footer>
   </article>

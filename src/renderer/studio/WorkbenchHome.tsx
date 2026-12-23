@@ -752,22 +752,29 @@ export function WorkbenchHome({
     <div className="workbench-home">
       <aside className="workbench-sidebar">
         <div className="workbench-brand">
-          <span>R</span>
-          <div>
-            <strong>RPA 工作台</strong>
-            <small>自动化与数据管理</small>
-          </div>
+          <span className="workbench-mark" aria-hidden="true"><i /><i /><i /></span>
+          <div><strong>RPA 工作台</strong></div>
         </div>
-        <div className="workbench-space-switcher">
-          <label>
-            当前空间
+        <div className="workbench-space-switcher" role="group" aria-label="空间管理">
+          <div className="workbench-space-heading">
+            <span className="workbench-space-caption">当前空间</span>
+            <button type="button" className="workbench-space-settings" aria-label="空间设置" title="空间设置" disabled={workspaces.length === 0} onClick={() => { const current = workspaces.find(item => item.id === selectedWorkspaceId); if (!current) return; setWorkspaceDialogMode('edit'); setNewWorkspaceName(current.name); setNewWorkspaceDescription(current.description); setNewWorkspaceOpen(true); }}>
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="m8.7 3-.6 1.8-1.5.9-1.9-.4-1.3 2.2 1.3 1.4v1.8L3.4 12l1.3 2.3 1.9-.4 1.5.9.6 1.8h2.6l.6-1.8 1.5-.9 1.9.4 1.3-2.3-1.3-1.3V8.9l1.3-1.4-1.3-2.2-1.9.4-1.5-.9-.6-1.8Z" />
+                <circle cx="10" cy="9.8" r="2.2" />
+              </svg>
+            </button>
+          </div>
+          <label className="workbench-space-choice">
+            <span className="workbench-space-name" aria-hidden="true">
+              {workspaces.find(item => item.id === selectedWorkspaceId)?.name ?? workspaces[0]?.name ?? (selectedWorkspaceId === 'default' ? '默认空间' : '加载中…')}
+            </span>
             <select aria-label="切换空间" value={selectedWorkspaceId} onChange={event => { onWorkspaceChange(event.target.value); }}>
               {workspaces.length === 0 ? <option value={selectedWorkspaceId}>{selectedWorkspaceId === 'default' ? '默认空间' : '加载中…'}</option> : workspaces.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </label>
-          <div className="workbench-space-buttons">
-            <button type="button" className="workbench-space-create" onClick={() => { setWorkspaceDialogMode('create'); setNewWorkspaceName(''); setNewWorkspaceDescription(''); setNewWorkspaceOpen(true); }}><span aria-hidden="true">＋</span>新建空间</button>
-            <button type="button" className="workbench-space-settings" disabled={workspaces.length === 0} onClick={() => { const current = workspaces.find(item => item.id === selectedWorkspaceId); if (!current) return; setWorkspaceDialogMode('edit'); setNewWorkspaceName(current.name); setNewWorkspaceDescription(current.description); setNewWorkspaceOpen(true); }}>设置</button>
+          <div className="workbench-space-footer">
+            <button type="button" className="workbench-space-create" aria-label="新建空间" title="新建空间" onClick={() => { setWorkspaceDialogMode('create'); setNewWorkspaceName(''); setNewWorkspaceDescription(''); setNewWorkspaceOpen(true); }}><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12" /></svg><span>新建空间</span></button>
           </div>
         </div>
         <nav aria-label="工作台模块">
@@ -775,7 +782,7 @@ export function WorkbenchHome({
             className={active === "dashboard" ? "active" : ""}
             onClick={() => { setActive("dashboard"); }}
           >
-            <i>▦</i>运行看板
+            <svg className="workbench-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z" /></svg>运行看板
           </button>
           <button
             className={active === "workflows" ? "active" : ""}
@@ -783,7 +790,7 @@ export function WorkbenchHome({
               setActive("workflows");
             }}
           >
-            <i>◇</i>流程管理
+            <svg className="workbench-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h7l2 3h9v11H3z" /></svg>流程管理
           </button>
           <button
             className={active === "executions" ? "active" : ""}
@@ -792,7 +799,7 @@ export function WorkbenchHome({
               setActive("executions");
             }}
           >
-            <i>▶</i>执行中心
+            <svg className="workbench-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3z M10 9l5 3-5 3z" /></svg>执行中心
           </button>
           <button
             className={active === "approvals" ? "active" : ""}
@@ -801,7 +808,7 @@ export function WorkbenchHome({
               setActive("approvals");
             }}
           >
-            <i>✓</i>审批列表
+            <svg className="workbench-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5z M8 12l3 3 5-6" /></svg>审批列表
             {approvalTotal > 0 ? (
               <span className="workbench-nav-count">{approvalTotal}</span>
             ) : null}
@@ -812,7 +819,7 @@ export function WorkbenchHome({
               setActive("ai");
             }}
           >
-            <i>✦</i>AI 配置
+            <svg className="workbench-nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6m4 0h6M4 17h2m4 0h10 M10 5h4v4h-4z M6 15h4v4H6z" /></svg>AI 配置
           </button>
         </nav>
         <div className="workbench-sidebar-footer">
@@ -921,13 +928,26 @@ export function WorkbenchHome({
           <section className="workbench-content workbench-flow-content">
             <div className="workbench-page-heading">
               <div>
-                <span className="eyebrow">AUTOMATIONS</span>
                 <h1>流程管理</h1>
                 <p>当前空间：{workspaces.find(item => item.id === selectedWorkspaceId)?.name ?? '默认空间'}。{workflowScope === 'archived' ? '这里显示已归档流程，执行历史仍然保留。' : '新建流程会归属于此空间。'}</p>
               </div>
-              <button className="workbench-primary" onClick={onCreateWorkflow}>
-                ＋ 新建流程
-              </button>
+              <div className="workbench-heading-actions">
+                <input ref={importFileRef} type="file" accept=".json,application/json" hidden onChange={event => { void readImportFile(event.target.files?.[0]); }} />
+                <button type="button" disabled={packageBusy} onClick={() => { importFileRef.current?.click(); }}>导入流程包</button>
+                <button className="workbench-primary" onClick={onCreateWorkflow}>
+                  ＋ 新建流程
+                </button>
+              </div>
+            </div>
+            <div className="workbench-flow-controls">
+              <div className="workbench-flow-scope" role="group" aria-label="流程状态筛选">
+                <button type="button" className={workflowScope === 'active' ? 'is-active' : ''} disabled={archivingBatch} onClick={() => { onWorkflowListViewChange({ page: 1, query, scope: 'active' }); }}>进行中</button>
+                <button type="button" className={workflowScope === 'archived' ? 'is-active' : ''} disabled={archivingBatch} onClick={() => { onWorkflowListViewChange({ page: 1, query, scope: 'archived' }); }}>已归档</button>
+              </div>
+              <div className="workbench-selection-actions">
+                <button type="button" disabled={packageBusy || selectedExportIds.length === 0} onClick={() => { void exportSelected(); }}>导出已选 {selectedExportIds.length > 0 ? `(${selectedExportIds.length})` : ''}</button>
+                {workflowScope === 'active' ? <button type="button" className={archiveSelectionMode ? 'is-active' : ''} disabled={archivingBatch} onClick={() => { setArchiveSelectionMode(current => !current); setSelectedArchiveIds([]); setSelectedExportIds([]); }}>批量归档</button> : null}
+              </div>
             </div>
             <div className="workbench-list-toolbar">
               <label className="workbench-search">
@@ -947,15 +967,7 @@ export function WorkbenchHome({
                   placeholder="搜索流程名称…"
                 />
               </label>
-              <div className="workbench-flow-scope" role="group" aria-label="流程状态筛选">
-                <button type="button" className={workflowScope === 'active' ? 'is-active' : ''} disabled={archivingBatch} onClick={() => { onWorkflowListViewChange({ page: 1, query, scope: 'active' }); }}>进行中</button>
-                <button type="button" className={workflowScope === 'archived' ? 'is-active' : ''} disabled={archivingBatch} onClick={() => { onWorkflowListViewChange({ page: 1, query, scope: 'archived' }); }}>已归档</button>
-              </div>
               <span>{workflowTotal} 个流程</span>
-              <input ref={importFileRef} type="file" accept=".json,application/json" hidden onChange={event => { void readImportFile(event.target.files?.[0]); }} />
-              <button type="button" disabled={packageBusy} onClick={() => { importFileRef.current?.click(); }}>导入流程包</button>
-              <button type="button" disabled={packageBusy || selectedExportIds.length === 0} onClick={() => { void exportSelected(); }}>导出已选 {selectedExportIds.length > 0 ? `(${selectedExportIds.length})` : ''}</button>
-              {workflowScope === 'active' ? <button type="button" className={archiveSelectionMode ? 'is-active' : ''} disabled={archivingBatch} onClick={() => { setArchiveSelectionMode(current => !current); setSelectedArchiveIds([]); setSelectedExportIds([]); }}>批量归档</button> : null}
               <button
                 onClick={() => {
                   void loadWorkflows(workflowPage, query);
@@ -994,13 +1006,9 @@ export function WorkbenchHome({
                 ) : null}
               </div>
             ) : (
-              <div className={`workbench-flow-grid${workflows.length === pageSize ? ' is-full-page' : ''}`}>
+              <div className="workbench-flow-grid">
                 {workflows.map((item) => (
                   <article className={`workbench-flow-card${archiveSelectionMode && workflowScope === 'active' && selectedArchiveIds.includes(item.id) ? ' is-selected-for-archive' : selectedExportIds.includes(item.id) ? ' is-selected-for-export' : ''}${item.status === 'archived' ? ' is-archived' : ''}`} key={item.id}>
-                    <label className="workbench-flow-select" title={archiveSelectionMode && workflowScope === 'active' ? '选中归档' : item.publishedVersion === null ? '未发布流程不能导出' : '选中导出'}>
-                      <input type="checkbox" checked={archiveSelectionMode && workflowScope === 'active' ? selectedArchiveIds.includes(item.id) : selectedExportIds.includes(item.id)} disabled={archivingBatch || (!archiveSelectionMode && item.publishedVersion === null)} onChange={event => { if (archiveSelectionMode && workflowScope === 'active') setSelectedArchiveIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id)); else setSelectedExportIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id)); }} />
-                      <span>{archiveSelectionMode && workflowScope === 'active' ? '归档' : '导出'}</span>
-                    </label>
                     <button
                       className="workbench-flow-open"
                       disabled={item.status === 'archived'}
@@ -1009,25 +1017,31 @@ export function WorkbenchHome({
                         onOpenWorkflow(item.id);
                       }}
                     >
-                      <span className="workbench-flow-icon">⌘</span>
-                      <strong>{item.name}</strong>
-                      <small>
-                        {item.status === 'archived'
-                          ? `已归档${item.publishedVersion === null ? ' · 未发布' : ` · 原发布 v${item.publishedVersion}`}`
-                          : item.status === "published"
-                          ? `运行：已发布 v${item.publishedVersion} · 草稿无更新`
-                          : item.publishedVersion === null
-                            ? "草稿编辑中 · 运行：未发布"
-                            : `草稿有更新 · 运行：已发布 v${item.publishedVersion}`}
-                      </small>
-                      <span className="workbench-flow-relations">
-                        {item.kind === "reusable" ? "可复用流程" : "主流程"} · 调用 {item.childCount} 个 · 被 {item.parentCount} 个引用
+                      <span className={`workbench-flow-icon${item.status === 'draft' ? ' is-draft' : ''}`} aria-hidden="true">⌘</span>
+                      <span className="workbench-flow-identity">
+                        <strong>{item.name}</strong>
+                        <span className="workbench-flow-release">
+                          <span className="workbench-flow-status" data-status={item.status}>
+                            {item.status === 'archived' ? '已归档' : item.status === 'published' ? '已发布' : '草稿'}
+                          </span>
+                          <span>{item.publishedVersion === null ? '未发布' : `${item.status === 'archived' ? '原发布' : '运行版本'} v${item.publishedVersion}`}</span>
+                        </span>
                       </span>
-                      <span className="workbench-flow-relations">编辑：{item.lastEditedByName ?? "历史未记录"} · 发布：{item.lastPublishedByName ?? "尚未记录"}</span>
-                      <time>
-                        更新于 {new Date(item.updatedAt).toLocaleString()}
-                      </time>
+                      {item.status !== 'archived' ? <span className="workbench-flow-edit">编辑流程 <span aria-hidden="true">→</span></span> : null}
                     </button>
+                    <div className="workbench-flow-metadata">
+                      <details>
+                        <summary>更新于 <time>{new Date(item.updatedAt).toLocaleString()}</time></summary>
+                        <small>编辑：{item.lastEditedByName ?? "历史未记录"} · 发布：{item.lastPublishedByName ?? "尚未记录"}</small>
+                      </details>
+                      <span className="workbench-flow-relations">调用 <b>{item.childCount}</b> · 被引用 <b>{item.parentCount}</b></span>
+                    </div>
+                    <footer className="workbench-flow-footer">
+                      <label className="workbench-flow-select" title={archiveSelectionMode && workflowScope === 'active' ? '选中归档' : item.publishedVersion === null ? '未发布流程不能导出' : '选中导出'}>
+                        <input type="checkbox" checked={archiveSelectionMode && workflowScope === 'active' ? selectedArchiveIds.includes(item.id) : selectedExportIds.includes(item.id)} disabled={archivingBatch || (!archiveSelectionMode && item.publishedVersion === null)} onChange={event => { if (archiveSelectionMode && workflowScope === 'active') setSelectedArchiveIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id)); else setSelectedExportIds(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id)); }} />
+                        <span>{archiveSelectionMode && workflowScope === 'active' ? '归档' : '导出'}</span>
+                      </label>
+                    </footer>
                     <div className="workbench-flow-actions">
                       <button
                         className="workbench-flow-more"
@@ -1081,7 +1095,6 @@ export function WorkbenchHome({
           <section className="workbench-content">
             <div className="workbench-page-heading">
               <div>
-                <span className="eyebrow">MODEL PROVIDERS</span>
                 <h1>AI 配置</h1>
                 <p>集中管理模型连接；配置保存在 RPA 服务端。</p>
               </div>

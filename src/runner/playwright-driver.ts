@@ -1149,29 +1149,29 @@ async function recognizeImage(
     ? '\n\n本次没有参考图片。请直接观察全部待识别图片，并根据可见内容独立判断每个候选场景；comparisons 可以为空。'
     : `\n\n本次共有 ${references.length} 张参考图片。参考图片是对比基准，待识别图片是需要判断的内容。请为每张待识别图片至少返回 1 条 comparison。若有多张参考图，可以把同一张待识别图片分别与不同参考图对比；不要对同一张待识别图片和同一张参考图重复返回。\n图片对比要求：${comparisonPrompt.trim() || '比较图片中可见的主体、结构、配件和差异，忽略无关背景。'}`
   const buildMessages = (images: readonly VisionImageInput[]) => {
-    const imageContent = images.flatMap(image => [
-      { type: 'text' as const, text: image.role === 'reference' ? `参考图片：${image.label}` : `待识别图片：${image.label}` },
-      { type: 'image_url' as const, image_url: { url: image.dataUrl } },
-    ])
+  const imageContent = images.flatMap(image => [
+    { type: 'text' as const, text: image.role === 'reference' ? `参考图片：${image.label}` : `待识别图片：${image.label}` },
+    { type: 'image_url' as const, image_url: { url: image.dataUrl } },
+  ])
     return [
       new SystemMessage('你是严格的图片对比和场景判断器。全部待识别图片共同描述同一个业务对象，必须综合判断，只能依据可见内容和用户要求，不得猜测。先逐张观察，再提取与图片对比要求有关的可见差异。必须对“每一张待识别图片 × 每一个候选场景”分别返回一条 imageCaseEvaluations，不能只给整组图片一个笼统结论；branch 必须原样使用完整分支 ID。matched=true 表示该图片提供支持场景的明确证据；contradicts=true 仅表示该图片存在足以排除整组图片属于该场景的明确反证。看不到相关内容、角度不同、只有包装或无法判断时，应将 matched 和 contradicts 都设为 false，不能把缺少证据当作反证。例如：产品本体图会反驳“仅包装”，但包装图不会反驳“产品损坏”，因为包装图只是无法观察产品。即使某张图片已提供支持，也不得跳过其他场景或图片。图片无法与参考图比较只影响 comparisons，不阻止依据自身可见内容判断场景。程序将按“至少一张支持且没有一张明确反驳”聚合整组结果，再按配置优先级选路。顶层必须且只能包含 comparisonStatus、comparisonSummary、comparisons、imageCaseEvaluations。comparisons 每项必须包含 inputImageIndex、referenceImageIndex、comparable、reason、differences；同一张待识别图片可以对应多张参考图，但同一对图片不要重复。differences 每项必须包含 location、description、evidence。imageCaseEvaluations 每项必须包含 inputImageIndex、branch、matched、contradicts、confidence、evidence。禁止使用 image、selectedReferenceImage、subject、visibleSimilarities、visibleDifferences 等其他字段。必须返回完整闭合的 JSON，不要输出 Markdown、额外文字或思考过程。'),
-      new HumanMessage({ content: [
-        { type: 'text', text: `${instruction.trim() ? `统一要求：${instruction.trim()}\n\n` : ''}待识别图片共 ${inputs.length} 张。${comparisonSection}\n\n候选场景：\n${branches}\n\n请返回差异结果，并逐张判断全部 ${cases.length} 个候选场景，共返回 ${inputs.length * cases.length} 条 imageCaseEvaluations。` },
-        ...imageContent,
-      ] }),
-    ]
+    new HumanMessage({ content: [
+      { type: 'text', text: `${instruction.trim() ? `统一要求：${instruction.trim()}\n\n` : ''}待识别图片共 ${inputs.length} 张。${comparisonSection}\n\n候选场景：\n${branches}\n\n请返回差异结果，并逐张判断全部 ${cases.length} 个候选场景，共返回 ${inputs.length * cases.length} 条 imageCaseEvaluations。` },
+      ...imageContent,
+    ] }),
+  ]
   }
   const invoke = async (images: readonly VisionImageInput[]): Promise<VisionRecognitionDecision> => {
     const messages = buildMessages(images)
-    try {
+  try {
       const raw = await callModel(() => model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'jsonMode' }).invoke(messages))
       return aggregateImageDecision(requireImageDecision(raw, 'JSON Mode'), cases)
-    } catch (jsonModeError) {
+  } catch (jsonModeError) {
       if (isVisionImageLimitError(jsonModeError)) throw jsonModeError
-      try {
+    try {
         const raw = await callModel(() => model.withStructuredOutput(imageDecisionSchema, { name: 'image_decision', method: 'functionCalling', strict: true }).invoke(messages))
         return aggregateImageDecision(requireImageDecision(raw, 'Function Calling'), cases)
-      } catch (functionCallingError) {
+    } catch (functionCallingError) {
         if (isVisionImageLimitError(functionCallingError)) throw functionCallingError
         try {
           const retryMessages = [...messages, new HumanMessage('上一次结构化输出失败。请压缩每条 reason、evidence 和 differences，只保留必要可见事实，并严格按照指定字段返回一个完整闭合的 JSON 对象。')]
@@ -2518,7 +2518,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       if (pickMode === 'text' && !((target as HTMLElement).innerText || target.textContent || '').trim()) {
         copy.disabled = true; confirm.disabled = true
         status.textContent = '此元素没有文本，请选择含文字的元素，或改用容器定位'
-      }
+    }
     }
     copy.disabled = true
     confirm.disabled = true
