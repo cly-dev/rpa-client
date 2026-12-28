@@ -1,3 +1,4 @@
+import { isAiElementExtractMode } from '@graph/element-extraction.ts'
 import { approvalOutputName } from '../graph/approval-outputs.ts'
 import { approvalReviewResult, approvalReviewFromPrompt, reviewOutputs } from '../graph/approval-review.ts'
 import type { ApprovalDecision, ApprovalPrompt, JsonValue, NodeOutputs, NodeRunStatus, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
@@ -37,7 +38,7 @@ function nodeSetup(node: WorkflowNode): string {
     case 'set-variable': return `目标变量：${setVariableTarget(config) || '未选择'}；写入方式：${config.outputMode === 'update' ? '覆盖' : '设置'}；取值路径：${config.path.trim() ? '已配置' : '无'}`
     case 'agent': return `AI 配置：${config.llmId || '使用默认配置'}；提示词变量引用；结构化输出：${config.outputs?.length ?? 0} 个`
     case 'code': return `代码输入：${config.inputs?.length ?? 1} 个；声明输出：${config.outputs?.length ?? 1} 个`
-    case 'extract': return `抽取方式：${config.mode ?? 'text'}；产出：${config.outputName}`
+    case 'extract': return `抽取方式：${config.mode === 'ai-dom' ? 'AI DOM 提取' : config.mode === 'ai-screenshot' ? 'AI 截图提取' : config.mode ?? 'text'}；产出：${config.outputName}`
     case 'transform': return `转换操作：${config.operation}；产出：${config.outputName}`
     case 'wait': {
       const selector = (typeof config.selector === 'string' ? config.selector : config.selector.value).trim()
@@ -202,8 +203,8 @@ export async function walkGraph(
     const startedAt = Date.now()
     log(node.id, node.name, `开始执行「${NODE_CATALOG[node.type].title}」（节点 ID：${node.id}；第 ${visitCount} 次执行）`)
     log(node.id, node.name, `配置概要：${nodeSetup(node)}；策略配置：最多尝试 ${Math.max(1, node.execution.maxAttempts)} 次、超时 ${node.execution.timeoutMs}ms（按节点支持情况生效）`)
-    if (node.config.type === 'extract' && node.config.ai?.enabled === true) {
-      log(node.id, node.name, 'AI 抽取中，正在分析列表内容…')
+    if (node.config.type === 'extract' && (isAiElementExtractMode(node.config.mode) || node.config.mode === 'list' && node.config.ai?.enabled === true)) {
+      log(node.id, node.name, node.config.mode === 'list' ? 'AI 抽取中，正在分析列表内容…' : 'AI 元素提取中，正在分析页面内容…')
     }
     emit('running', node.id)
     await handlers.wait(80)

@@ -1,3 +1,4 @@
+import { aiElementExtractFieldsError, isAiElementExtractMode } from './element-extraction.ts'
 import { upstreamNodes } from './upstream-nodes.ts'
 import { parallelConfigErrors } from './parallel-tasks.ts'
 import { nodeOutputDefinitions } from './workflow-variables.ts'
@@ -35,6 +36,7 @@ const MESSAGES: Record<ValidationIssue['code'], string> = {
   'switch-invalid-case': '多路判断的数字或布尔匹配值无效',
   'switch-duplicate-case': '多路判断存在重复的精确匹配值，后续重复分支无法命中',
   'switch-ai-reason-output-invalid': 'AI 多路判断的判断依据变量名只能使用英文字母、数字和下划线，且不能以数字开头',
+  'ai-element-extract-invalid': '请填写 AI 元素提取的输出字段',
   'image-recognition-invalid': '图片识别需要图片来源、1～8 张的识别上限、结果变量名，以及至少一个填写完整且不重复的分支；启用图片对比后还需要上传参考图或选择参考图变量',
   'list-row-action-invalid': '列表行操作需要数组数据源、行选择器、至少一个完整匹配字段和结果名称；删除未匹配行时还需要行内删除按钮选择器及大于 0 的最大删除数量',
   'missing-entry-workflow': '入口流程不存在',
@@ -173,6 +175,10 @@ export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowG
       }
     }
     const config = node.config
+    if (config.type === 'extract' && isAiElementExtractMode(config.mode)) {
+      const message = aiElementExtractFieldsError(config.ai?.fields ?? [])
+      if (message) issues.push({ ...issue('ai-element-extract-invalid', { nodeId: node.id }), message })
+    }
     const saves = config.type === 'agent' || config.type === 'code' ? config.outputs?.length ? config.outputs : [config]
       : config.type === 'page-action' ? config.steps.filter(step => step.type === 'extract') : [config]
     if (saves.some(item => 'outputMode' in item && item.outputMode === 'update' && (!('updateVariable' in item) || !item.updateVariable?.trim()))) {
@@ -255,10 +261,14 @@ export function validateGraph(graph: WorkflowGraph, subflows: readonly WorkflowG
       const config = node.config
       const matchFieldsValid = config.matchFields.length > 0 && config.matchFields.every(field => field.rowSelector.trim() !== '' && field.dataPath.trim() !== '' && (field.readMode !== 'attribute' || (field.attribute ?? '').trim() !== ''))
       const actionsValid = config.matchedActions.every(action => {
+        if (action.type === 'type' && action.aiFill?.enabled) return action.selector.trim() !== ''
         if (action.type === 'click') return action.selector.trim() !== ''
         if (action.type === 'upload') return (action.selector.trim() !== '' || (action.triggerSelector ?? '').trim() !== '') && (action.dataPath ?? '').trim() !== ''
         return action.selector.trim() !== '' && (action.value.trim() !== '' || (action.dataPath ?? '').trim() !== '')
       })
+      if (config.matchedActions.some(action => action.type === 'type' && action.aiFill?.enabled && !action.aiFill.prompt.trim())) {
+        issues.push({ ...issue('list-row-action-invalid', { nodeId: node.id }), message: '列表行操作的 AI 填值需要填写提示词' })
+      }
       const deleteEnabled = config.unmatchedMode === 'delete' || config.emptySourceAction === 'delete-all'
       const deleteValid = !deleteEnabled || (config.deleteSelector.trim() !== '' && Number.isFinite(config.maxDeleteCount) && config.maxDeleteCount > 0)
       if (config.rowSelector.trim() === '' || !matchFieldsValid || !actionsValid || !deleteValid || config.outputName.trim() === '') issues.push(issue('list-row-action-invalid', { nodeId: node.id }))

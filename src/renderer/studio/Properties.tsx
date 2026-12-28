@@ -1,3 +1,4 @@
+import { isAiElementExtractMode } from '@graph/element-extraction.ts'
 import { RichTextField } from './RichTextField.tsx'
 import { emptyTaskGraph } from '@graph/parallel-structure.ts'
 import { expandSubflows } from '@graph/expand-subflows.ts'
@@ -8,7 +9,8 @@ import { approvalOutputName, validApprovalOutputName } from '@graph/approval-out
 import { NODE_CATALOG, newId } from '@graph/catalog.ts'
 import { validateGraph, validatePublishConnections } from '@graph/validate.ts'
 import { subflowInputTypeWarning } from '@graph/subflow-input-types.ts'
-import type { CallSubflowInputMapping, LoopConditionClause, NodeConfig, NodeNotificationConfig, NodeNotificationTrigger, OutputVariableMode as OutputVariableModeType, PageActionStep, SwitchConfig, ValueBinding, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
+import { LIST_ROW_AI_FILL_ATTEMPTS, listRowAiFillAttempts } from '@graph/types.ts'
+import type { ExtractAiConfig, CallSubflowInputMapping, LoopConditionClause, NodeConfig, NodeNotificationConfig, NodeNotificationTrigger, OutputVariableMode as OutputVariableModeType, PageActionStep, SwitchConfig, ValueBinding, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import { reorderSwitchCase, switchCaseId, switchCaseLabel, switchCaseType, switchCaseValue, type SwitchCaseType } from '@graph/switch-cases.ts'
 import { reorderImageRecognitionCase } from '@graph/image-recognition-cases.ts'
 import { DEFAULT_IMAGE_RECOGNITION_MAX_IMAGES, MAX_IMAGE_RECOGNITION_MAX_IMAGES, normalizeImageRecognitionMaxImages } from '@graph/image-recognition-limits.ts'
@@ -313,14 +315,32 @@ function ConfigFields({
           <label>字段路径<input value={config.path} onChange={event => { onChange({ ...config, path: event.target.value }) }} /></label>
         </>
       )
-    case 'extract':
+    case 'extract': {
+      const aiMode = isAiElementExtractMode(config.mode)
+      const ai = config.ai ?? { enabled: false, fields: [] }
+      const selectorPreview = selectorText(config.selector)
+      const selectorValue = typeof config.selector === 'string' ? config.selector : config.selector.value
       return <>
-        {config.outputMode !== 'update' ? <label>结果变量名<input value={config.outputName} onChange={event => { onChange({ ...config, outputName: event.target.value }) }} placeholder={config.mode === 'list' ? '例如 tickets' : '例如 title'} /></label> : null}
+        {config.outputMode !== 'update' ? <label>结果变量名<input value={config.outputName} onChange={event => { onChange({ ...config, outputName: event.target.value }) }} placeholder={config.mode === 'list' ? '例如 tickets' : aiMode ? '例如 pageData' : '例如 title'} /></label> : null}
         <OutputVariableMode graph={graph} mode={config.outputMode} target={config.updateVariable} onChange={(outputMode, updateVariable) => { onChange({ ...config, outputMode, updateVariable }) }} />
-        <label>抽取方式<select value={config.mode} onChange={event => { const mode = event.target.value; onChange({ ...config, mode: mode === 'value' || mode === 'html' || mode === 'list' ? mode : 'text' }) }}><option value="text">单元素文本</option><option value="value">Value 属性</option><option value="html">HTML</option><option value="list">列表/表格</option></select></label>
-        {config.mode !== 'list' ? <LocatorModeField mode={config.locatorMode} onChange={locatorMode => { onChange({ ...config, locatorMode }) }} /> : null}
-        {config.mode !== 'list' ? <label>目标元素<div className="picker-field"><input value={selectorText(config.selector)} readOnly placeholder="点击拾取页面元素" /><button type="button" onClick={() => { onPick('selector') }}>拾取元素</button></div></label> : null}
-        {config.mode === 'list' ? <><label>列表容器<div className="picker-field"><input value={config.rowSelector ?? ''} onChange={event => { onChange({ ...config, rowSelector: event.target.value }) }} placeholder="点击拾取整个列表区域" /><button type="button" onClick={() => { onPick('rowSelector') }}>拾取列表</button></div></label><label className="llm-switch"><input type="checkbox" checked={config.ai?.enabled === true} onChange={event => { onChange({ ...config, ai: { enabled: event.target.checked, fields: config.ai?.fields ?? [], prompt: config.ai?.prompt ?? '', llmId: config.ai?.llmId } }) }} />使用 AI 辅助抽取</label>{config.ai?.enabled ? <div className="extract-ai-config"><label>使用的 AI<select value={config.ai.llmId ?? graph.llms?.[0]?.id ?? ''} onChange={event => { onChange({ ...config, ai: { ...config.ai!, llmId: event.target.value } }) }}><option value="">默认 AI</option>{(graph.llms ?? []).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><div className="ai-field-editor"><div className="ai-field-editor-title"><strong>输出字段</strong><button type="button" onClick={() => { onChange({ ...config, ai: { ...config.ai!, fields: [...config.ai!.fields, ''] } }) }}>＋添加字段</button></div>{config.ai.fields.map((field, index) => <div className="ai-field-row" key={`ai-field-${index}`}><input value={field} placeholder="例如：订单号" onChange={event => { onChange({ ...config, ai: { ...config.ai!, fields: config.ai!.fields.map((item, i) => i === index ? event.target.value : item) } }) }} /><button type="button" onClick={() => { onChange({ ...config, ai: { ...config.ai!, fields: config.ai!.fields.filter((_, i) => i !== index) } }) }}>删除</button></div>)}</div><label>补充提示词<textarea rows={3} value={config.ai.prompt ?? ''} onChange={event => { onChange({ ...config, ai: { ...config.ai!, prompt: event.target.value } }) }} placeholder="例如：订单号只保留编号；详情链接输出 href；没有值时返回空字符串。" /></label><p className="properties-hint">AI 会读取整个列表并返回结构化结果。运行当前节点后，可在产出预览中查看 AI 输出。</p></div> : <p className="properties-hint">可直接拾取整个列表，或启用 AI 自动识别字段。</p>}{(config.fields ?? []).length > 0 ? <div className="extract-fields"><strong>高级字段规则（可选）</strong>{(config.fields ?? []).map((field, index) => <div className="extract-field" key={`${field.name}-${index}`}><input value={field.name} placeholder="字段名" onChange={event => { onChange({ ...config, fields: (config.fields ?? []).map((item, i) => i === index ? { ...item, name: event.target.value } : item) }) }} /><div className="picker-field"><input value={field.selector} readOnly placeholder="点击拾取字段" /><button type="button" onClick={() => { onPick('extractField', index) }}>拾取</button></div><input value={field.attribute ?? ''} placeholder="属性（可选）" onChange={event => { onChange({ ...config, fields: (config.fields ?? []).map((item, i) => i === index ? { ...item, attribute: event.target.value || undefined } : item) }) }} /><button type="button" onClick={() => { onChange({ ...config, fields: (config.fields ?? []).filter((_, i) => i !== index) }) }}>删除</button></div>)}</div> : null}</> : null}
+        <label>抽取方式<select value={config.mode} onChange={event => { const mode = event.target.value; onChange({ ...config, mode: mode === 'value' || mode === 'html' || mode === 'list' || isAiElementExtractMode(mode) ? mode : 'text' }) }}><option value="text">单元素文本</option><option value="value">Value 属性</option><option value="html">HTML</option><option value="list">列表/表格</option><option value="ai-dom">AI DOM 提取元素</option><option value="ai-screenshot">AI 截图提取元素</option></select></label>
+        {config.mode !== 'list' && !aiMode ? <LocatorModeField mode={config.locatorMode} onChange={locatorMode => { onChange({ ...config, locatorMode }) }} /> : null}
+        {config.mode !== 'list' && !aiMode ? <label>目标元素<div className="picker-field"><input value={selectorText(config.selector)} readOnly placeholder="点击拾取页面元素" /><button type="button" onClick={() => { onPick('selector') }}>拾取元素</button></div></label> : null}
+        {aiMode ? <>
+          <label>目标区域（可选）
+            <div className="picker-field">
+              <input value={selectorPreview} readOnly={selectorPreview !== selectorValue} onChange={event => onChange({ ...config, selector: event.target.value })} placeholder="留空使用当前页面，或填写选择器" />
+              <button type="button" onClick={() => onPick('selector')}>拾取区域</button>
+              {selectorValue ? <button type="button" onClick={() => onChange({ ...config, selector: '' })}>清除</button> : null}
+            </div>
+          </label>
+          <AiExtractFields graph={graph} ai={ai} onChange={next => onChange({ ...config, ai: next })}
+            hint={config.mode === 'ai-dom'
+              ? '读取选中区域的 DOM，留空读取页面正文。所选内容会发送给模型。结果是以字段名为键的对象。'
+              : '截取选中区域，留空使用当前可见画面。截图会发送给所选的视觉模型，结果按字段返回。'} />
+        </> : null}
+        {config.mode === 'list' ? <><label>列表容器<div className="picker-field"><input value={config.rowSelector ?? ''} onChange={event => { onChange({ ...config, rowSelector: event.target.value }) }} placeholder="点击拾取整个列表区域" /><button type="button" onClick={() => { onPick('rowSelector') }}>拾取列表</button></div></label><label className="llm-switch"><input type="checkbox" checked={config.ai?.enabled === true} onChange={event => { onChange({ ...config, ai: { enabled: event.target.checked, fields: config.ai?.fields ?? [], prompt: config.ai?.prompt ?? '', llmId: config.ai?.llmId } }) }} />使用 AI 辅助抽取</label>{config.ai?.enabled ? <AiExtractFields graph={graph} ai={config.ai} onChange={next => onChange({ ...config, ai: next })}
+          hint="AI 会读取整个列表并返回结构化结果。运行当前节点后，可在产出预览中查看 AI 输出。" /> : <p className="properties-hint">可直接拾取整个列表，或启用 AI 自动识别字段。</p>}{(config.fields ?? []).length > 0 ? <div className="extract-fields"><strong>高级字段规则（可选）</strong>{(config.fields ?? []).map((field, index) => <div className="extract-field" key={`${field.name}-${index}`}><input value={field.name} placeholder="字段名" onChange={event => { onChange({ ...config, fields: (config.fields ?? []).map((item, i) => i === index ? { ...item, name: event.target.value } : item) }) }} /><div className="picker-field"><input value={field.selector} readOnly placeholder="点击拾取字段" /><button type="button" onClick={() => { onPick('extractField', index) }}>拾取</button></div><input value={field.attribute ?? ''} placeholder="属性（可选）" onChange={event => { onChange({ ...config, fields: (config.fields ?? []).map((item, i) => i === index ? { ...item, attribute: event.target.value || undefined } : item) }) }} /><button type="button" onClick={() => { onChange({ ...config, fields: (config.fields ?? []).filter((_, i) => i !== index) }) }}>删除</button></div>)}</div> : null}</> : null}
         <div className="extract-transform">
           {config.transform === undefined ? <button type="button" onClick={() => { onChange({ ...config, transform: { operation: 'trim', pattern: '', replacement: '' } }) }}>＋添加结果转换</button> : <>
             <div className="extract-transform-heading"><strong>结果转换</strong><button type="button" onClick={() => { onChange({ ...config, transform: undefined }) }}>移除</button></div>
@@ -332,6 +352,7 @@ function ConfigFields({
           </>}
         </div>
       </>
+    }
     case 'wait':
       {
         const mode = config.mode ?? (selectorText(config.selector).trim() ? 'visible' : 'duration')
@@ -723,6 +744,7 @@ function ListRowActionEditor({ graph, node, config, onChange, onPick }: { graph:
   }
   return <div className="page-actions">
     <p className="properties-hint">按业务字段把目标数组与页面行同步。请先拾取列表容器和一条样例行，再拾取行内字段与按钮；行内拾取会自动生成相对于当前行的可复用选择器。</p>
+    {config.matchedActions.some(action => action.type === 'type' && action.aiFill?.enabled) ? <VariableReferencePicker graph={graph} /> : null}
     <BindingField graph={graph} nodeId={node.id} label="目标数组" binding={config.source} onChange={source => { onChange({ ...config, source }, source) }} />
     <label>数组字段路径（可选）<input value={config.sourcePath} onChange={event => { onChange({ ...config, sourcePath: event.target.value }) }} placeholder="例如 data.items；变量本身是数组时留空" /></label>
     <label>列表容器（可选）<div className="picker-field"><input value={config.containerSelector ?? ''} onChange={event => { onChange({ ...config, containerSelector: event.target.value }) }} placeholder="#order-items；不填则使用整个页面" /><button type="button" onClick={() => { onPick('listContainerSelector') }}>拾取容器</button></div></label>
@@ -737,7 +759,33 @@ function ListRowActionEditor({ graph, node, config, onChange, onPick }: { graph:
     </div>
 
     <div className="api-form-section"><div className="api-form-heading"><strong>匹配行操作</strong><button type="button" onClick={() => { onChange({ ...config, matchedActions: [...config.matchedActions, { type: 'type', selector: '', value: '', dataPath: '', inputMode: 'replace' }] }) }}>＋添加</button></div>
-      {config.matchedActions.length === 0 ? <p className="api-empty-hint">不修改匹配行，仅用于清理未匹配行。</p> : config.matchedActions.map((action, index) => <div className="page-action-step" key={`action-${index}`}><div className="page-action-heading"><strong>操作 {index + 1}</strong><button type="button" onClick={() => { onChange({ ...config, matchedActions: config.matchedActions.filter((_, itemIndex) => itemIndex !== index) }) }}>删除</button></div><label>操作类型<select value={action.type} onChange={event => { const type = event.target.value; const value = 'value' in action ? action.value : ''; const dataPath = 'dataPath' in action ? action.dataPath ?? '' : ''; const applyTo = action.applyTo ?? 'all'; const advancedEnabled = action.advancedEnabled === true; patchAction(index, type === 'click' ? { type: 'click', selector: action.selector, applyTo, advancedEnabled } : type === 'select' ? { type: 'select', selector: action.selector, value, dataPath, applyTo, advancedEnabled } : type === 'upload' ? { type: 'upload', selector: action.selector, dataPath, applyTo, advancedEnabled } : { type: 'type', selector: action.selector, value, dataPath, inputMode: 'replace', applyTo, advancedEnabled }) }}><option value="type">输入</option><option value="select">下拉选择</option><option value="click">点击</option><option value="upload">上传图片</option></select></label><label className="llm-switch list-action-advanced-toggle"><input type="checkbox" checked={action.advancedEnabled === true} onChange={event => { patchAction(index, { ...action, advancedEnabled: event.target.checked, applyTo: event.target.checked ? action.applyTo ?? 'all' : 'all' }) }} />高级操作</label>{action.advancedEnabled ? <div className="list-action-advanced"><label>作用范围<select value={action.applyTo ?? 'all'} onChange={event => { const applyTo = event.target.value as 'all' | 'first' | 'remaining'; patchAction(index, { ...action, applyTo }) }}><option value="all">全部匹配行</option><option value="first">仅首个匹配行</option><option value="remaining">其余匹配行</option></select></label>{action.applyTo === 'first' && (action.type === 'type' || action.type === 'select') ? <label>其余匹配行的内容<textarea rows={2} value={action.remainingValue ?? ''} onChange={event => { patchAction(index, { ...action, remainingValue: event.target.value }) }} placeholder="可写 {{变量名}}、{{item.qty}} 或固定文本" /><p className="properties-hint">执行时会解析流程变量和当前数据行变量。</p></label> : null}</div> : null}<label>{action.type === 'upload' ? '行内文件控件（可选）' : '行内目标选择器'}<div className="picker-field"><input value={action.selector} onChange={event => { patchAction(index, { ...action, selector: event.target.value }) }} placeholder={action.type === 'upload' ? '例如 input[type=file]' : 'input.quantity'} /><button type="button" onClick={() => { onPick('listMatchedAction', index) }}>{action.type === 'upload' ? '拾取控件' : '拾取目标'}</button></div></label>{action.type === 'upload' ? <><label>行内上传按钮（可选）<div className="picker-field"><input value={action.triggerSelector ?? ''} onChange={event => { patchAction(index, { ...action, triggerSelector: event.target.value }) }} placeholder="例如 .upload-button" /></div></label><label>图片链接字段<input value={action.dataPath ?? ''} onChange={event => { patchAction(index, { ...action, dataPath: event.target.value }) }} placeholder="例如 imageUrl" /></label><p className="properties-hint">从当前数据行读取图片链接。文件会下载后注入该行的隐藏控件，或通过行内上传按钮触发上传。</p></> : action.type !== 'click' ? <><label>数据字段名<input value={action.dataPath ?? ''} onChange={event => { patchAction(index, { ...action, dataPath: event.target.value }) }} placeholder="qty" /></label><p className="properties-hint">{'从当前行对象读取该属性并回填。例如数据是 [{qty:1}] 时，字段名填 qty 会输入 1。'}</p><label>{action.type === 'select' ? '选项值（可选模板）' : '输入内容（可选模板）'}<textarea rows={2} value={action.value} onChange={event => { patchAction(index, { ...action, value: event.target.value }) }} placeholder="字段名为空时可用 {{item.qty}} 或固定文本" /></label></> : null}{action.type === 'type' ? <label>输入方式<select value={action.inputMode ?? 'replace'} onChange={event => { patchAction(index, { ...action, inputMode: event.target.value === 'append' ? 'append' : 'replace' }) }}><option value="replace">替换原内容</option><option value="append">拼接到末尾</option></select></label> : null}</div>)}
+      {config.matchedActions.length === 0 ? <p className="api-empty-hint">不修改匹配行，仅用于清理未匹配行。</p> : config.matchedActions.map((action, index) => {
+        const aiFill = action.type === 'type' ? action.aiFill : undefined
+        const usingAi = aiFill?.enabled === true
+        return <div className="page-action-step" key={`action-${index}`}><div className="page-action-heading"><strong>操作 {index + 1}</strong><button type="button" onClick={() => { onChange({ ...config, matchedActions: config.matchedActions.filter((_, itemIndex) => itemIndex !== index) }) }}>删除</button></div><label>操作类型<select value={action.type} onChange={event => { const type = event.target.value; const value = 'value' in action ? action.value : ''; const dataPath = 'dataPath' in action ? action.dataPath ?? '' : ''; const applyTo = action.applyTo ?? 'all'; const advancedEnabled = action.advancedEnabled === true; patchAction(index, type === 'click' ? { type: 'click', selector: action.selector, applyTo, advancedEnabled } : type === 'select' ? { type: 'select', selector: action.selector, value, dataPath, applyTo, advancedEnabled } : type === 'upload' ? { type: 'upload', selector: action.selector, dataPath, applyTo, advancedEnabled } : { type: 'type', selector: action.selector, value, dataPath, inputMode: 'replace', applyTo, advancedEnabled }) }}><option value="type">输入</option><option value="select">下拉选择</option><option value="click">点击</option><option value="upload">上传图片</option></select></label>
+        {action.type === 'type' ? <label>输入来源<select value={usingAi ? 'ai' : 'manual'} onChange={event => {
+          patchAction(index, { ...action, aiFill: { ...aiFill, enabled: event.target.value === 'ai', prompt: aiFill?.prompt ?? '' } })
+        }}><option value="manual">固定内容或变量</option><option value="ai">AI 填值</option></select></label> : null}
+        {!usingAi ? <label className="llm-switch list-action-advanced-toggle"><input type="checkbox" checked={action.advancedEnabled === true} onChange={event => { patchAction(index, { ...action, advancedEnabled: event.target.checked, applyTo: event.target.checked ? action.applyTo ?? 'all' : 'all' }) }} />高级操作</label> : null}{!usingAi && action.advancedEnabled ? <div className="list-action-advanced"><label>作用范围<select value={action.applyTo ?? 'all'} onChange={event => { const applyTo = event.target.value as 'all' | 'first' | 'remaining'; patchAction(index, { ...action, applyTo }) }}><option value="all">全部匹配行</option><option value="first">仅首个匹配行</option><option value="remaining">其余匹配行</option></select></label>{action.applyTo === 'first' && (action.type === 'type' || action.type === 'select') ? <label>其余匹配行的内容<textarea rows={2} value={action.remainingValue ?? ''} onChange={event => { patchAction(index, { ...action, remainingValue: event.target.value }) }} placeholder="可写 {{变量名}}、{{item.qty}} 或固定文本" /><p className="properties-hint">执行时会解析流程变量和当前数据行变量。</p></label> : null}</div> : null}<label>{action.type === 'upload' ? '行内文件控件（可选）' : '行内目标选择器'}<div className="picker-field"><input value={action.selector} onChange={event => { patchAction(index, { ...action, selector: event.target.value }) }} placeholder={action.type === 'upload' ? '例如 input[type=file]' : 'input.quantity'} /><button type="button" onClick={() => { onPick('listMatchedAction', index) }}>{action.type === 'upload' ? '拾取控件' : '拾取目标'}</button></div></label>{action.type === 'upload' ? <><label>行内上传按钮（可选）<div className="picker-field"><input value={action.triggerSelector ?? ''} onChange={event => { patchAction(index, { ...action, triggerSelector: event.target.value }) }} placeholder="例如 .upload-button" /></div></label><label>图片链接字段<input value={action.dataPath ?? ''} onChange={event => { patchAction(index, { ...action, dataPath: event.target.value }) }} placeholder="例如 imageUrl" /></label><p className="properties-hint">从当前数据行读取图片链接。文件会下载后注入该行的隐藏控件，或通过行内上传按钮触发上传。</p></> : action.type !== 'click' && !usingAi ? <><label>数据字段名<input value={action.dataPath ?? ''} onChange={event => { patchAction(index, { ...action, dataPath: event.target.value }) }} placeholder="qty" /></label><p className="properties-hint">{'从当前行对象读取该属性并回填。例如数据是 [{qty:1}] 时，字段名填 qty 会输入 1。'}</p><label>{action.type === 'select' ? '选项值（可选模板）' : '输入内容（可选模板）'}<textarea rows={2} value={action.value} onChange={event => { patchAction(index, { ...action, value: event.target.value }) }} placeholder="字段名为空时可用 {{item.qty}} 或固定文本" /></label></> : null}{action.type === 'type' && usingAi && aiFill ? <div className="extract-ai-config">
+          <label>使用的 AI<select value={aiFill.llmId ?? ''} onChange={event => {
+            patchAction(index, { ...action, aiFill: { ...aiFill, llmId: event.target.value || undefined } })
+          }}><option value="">默认 AI</option>{aiFill.llmId && !graph.llms?.some(model => model.id === aiFill.llmId) ? <option value={aiFill.llmId}>原配置不可用，请重新选择</option> : null}{(graph.llms ?? []).map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</select></label>
+          <label>填值提示词<textarea rows={4} value={aiFill.prompt} onChange={event => {
+            patchAction(index, { ...action, aiFill: { ...aiFill, prompt: event.target.value } })
+          }} placeholder="说明 AI 应如何根据整组数据决定每一行的值，可引用 {{变量名}} 或 {{item.字段名}}" /></label>
+          <label>失败重试<select value={listRowAiFillAttempts(aiFill.maxAttempts)} onChange={event => {
+            patchAction(index, { ...action, aiFill: { ...aiFill, maxAttempts: Number(event.target.value) } })
+          }}>{LIST_ROW_AI_FILL_ATTEMPTS.map(attempts => <option key={attempts} value={attempts}>{attempts === 1 ? '不重试' : `重试 ${attempts - 1} 次`}</option>)}</select></label>
+          <label className="llm-switch"><input type="checkbox" checked={aiFill.includeRowText === true} onChange={event => {
+            patchAction(index, { ...action, aiFill: { ...aiFill, includeRowText: event.target.checked } })
+          }} />提供匹配行的页面文本</label>
+          <label className="llm-switch"><input type="checkbox" checked={aiFill.includeCurrentValue === true} onChange={event => {
+            patchAction(index, { ...action, aiFill: { ...aiFill, includeCurrentValue: event.target.checked } })
+          }} />提供输入框当前值</label>
+          <p className="properties-hint">目标数据和整组匹配字段会发送给模型。请求报错、超时或结果校验失败时，重新生成当前组的值。整组校验通过后再填入。</p>
+        </div> : null}
+        {action.type === 'type' && !usingAi ? <label>输入方式<select value={action.inputMode ?? 'replace'} onChange={event => { patchAction(index, { ...action, inputMode: event.target.value === 'append' ? 'append' : 'replace' }) }}><option value="replace">替换原内容</option><option value="append">拼接到末尾</option></select></label> : null}</div>
+      })}
     </div>
 
     <label>未匹配页面行<select value={config.unmatchedMode} onChange={event => { onChange({ ...config, unmatchedMode: event.target.value === 'delete' ? 'delete' : 'keep' }) }}><option value="keep">保留</option><option value="delete">点击删除</option></select></label>
@@ -1250,6 +1298,34 @@ function BindingField({
       {selectedSource !== undefined ? <div className="binding-source-summary"><span>{selectedSource.label}</span><code>{selectedSource.field}</code>{'description' in selectedSource && selectedSource.description !== undefined ? <em>{selectedSource.description}</em> : null}</div> : null}
     </>
   )
+}
+
+function AiExtractFields({ graph, ai, onChange, hint }: {
+  graph: WorkflowGraph
+  ai: ExtractAiConfig
+  onChange: (config: ExtractAiConfig) => void
+  hint: string
+}): ReactNode {
+  return <div className="extract-ai-config">
+    <label>使用的 AI
+      <select value={ai.llmId ?? ''} onChange={event => onChange({ ...ai, llmId: event.target.value || undefined })}>
+        <option value="">默认 AI</option>
+        {ai.llmId && !graph.llms?.some(item => item.id === ai.llmId) ? <option value={ai.llmId}>原配置不可用，请重新选择</option> : null}
+        {(graph.llms ?? []).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select>
+    </label>
+    <div className="ai-field-editor">
+      <div className="ai-field-editor-title"><strong>输出字段</strong><button type="button" onClick={() => onChange({ ...ai, fields: [...ai.fields, ''] })}>＋添加字段</button></div>
+      {ai.fields.map((field, index) => <div className="ai-field-row" key={index}>
+        <input aria-label={`输出字段 ${index + 1}`} value={field} placeholder="例如 orderId" onChange={event => onChange({ ...ai, fields: ai.fields.map((name, i) => i === index ? event.target.value : name) })} />
+        <button type="button" onClick={() => onChange({ ...ai, fields: ai.fields.filter((_, i) => i !== index) })}>删除</button>
+      </div>)}
+    </div>
+    <label>补充提示词
+      <textarea rows={3} value={ai.prompt ?? ''} onChange={event => onChange({ ...ai, prompt: event.target.value })} placeholder="例如：订单号只取编号；金额字段只保留数字。" />
+    </label>
+    <p className="properties-hint">{hint}</p>
+  </div>
 }
 
 function LocatorModeField({ mode, onChange }: { mode?: 'container' | 'text'; onChange: (mode: 'container' | 'text') => void }): ReactNode {

@@ -1,3 +1,4 @@
+import { extractOutputType } from './element-extraction.ts'
 import { taskOutputMappings } from './parallel-tasks.ts'
 import { NODE_CATALOG } from './catalog.ts'
 import { approvalDataOutputs, approvalVariablePaths } from './approval-outputs.ts'
@@ -34,7 +35,7 @@ export function nodeOutputDefinitions(node: WorkflowNode): NodeOutputDefinition[
   }
   if (c.type === 'approval') return approvalDataOutputs(c).map((item, index) => ({ ...item, variableName: index === 0 ? item.name : undefined, declared: index === 0, aliases: index === 0 && item.name !== 'reviewResult' ? ['reviewResult'] : [] }))
   if (c.type === 'file-download') primary(c.outputName || 'downloadedFile', '下载文件', 'object')
-  else if (c.type === 'extract') primary(c.outputName || 'text', '抽取结果', c.mode === 'list' ? 'array' : 'string')
+  else if (c.type === 'extract') primary(c.outputName || 'text', '抽取结果', extractOutputType(c.mode))
   else if (c.type === 'transform') primary(c.outputName || 'result', '处理结果', 'any')
   else if (c.type === 'image-recognition') primary(c.outputName || 'imageResult', '图片识别结果', 'object')
   else if (c.type === 'list-row-action') output(c.outputName || 'listOperationResult', '列表操作结果', 'object')

@@ -122,8 +122,22 @@ export interface ListRowMatchField {
   readonly trim?: boolean
   readonly ignoreCase?: boolean
 }
+export interface ListRowAiFillConfig {
+  readonly enabled: boolean
+  readonly prompt: string
+  readonly llmId?: string
+  readonly includeRowText?: boolean
+  readonly includeCurrentValue?: boolean
+  readonly maxAttempts?: number
+}
+export const LIST_ROW_AI_FILL_ATTEMPTS = [1, 2, 3, 4, 5] as const
+
+export function listRowAiFillAttempts(value: unknown): number {
+  return LIST_ROW_AI_FILL_ATTEMPTS.find(attempts => attempts === value) ?? 3
+}
+
 export type ListRowMatchedAction =
-  | { readonly type: 'type'; readonly selector: string; readonly value: string; readonly dataPath?: string; readonly inputMode?: 'replace' | 'append'; readonly advancedEnabled?: boolean; readonly applyTo?: 'all' | 'first' | 'remaining'; readonly firstValue?: string; readonly remainingValue?: string }
+  | { readonly type: 'type'; readonly selector: string; readonly value: string; readonly dataPath?: string; readonly inputMode?: 'replace' | 'append'; readonly advancedEnabled?: boolean; readonly applyTo?: 'all' | 'first' | 'remaining'; readonly firstValue?: string; readonly remainingValue?: string; readonly aiFill?: ListRowAiFillConfig }
   | { readonly type: 'click'; readonly selector: string; readonly advancedEnabled?: boolean; readonly applyTo?: 'all' | 'first' | 'remaining' }
   | { readonly type: 'select'; readonly selector: string; readonly value: string; readonly dataPath?: string; readonly advancedEnabled?: boolean; readonly applyTo?: 'all' | 'first' | 'remaining'; readonly firstValue?: string; readonly remainingValue?: string }
   | { readonly type: 'upload'; readonly selector: string; readonly triggerSelector?: string; readonly dataPath?: string; readonly advancedEnabled?: boolean; readonly applyTo?: 'all' | 'first' | 'remaining' }
@@ -214,7 +228,7 @@ export interface ExtractConfig {
   readonly outputName: string
   readonly outputMode?: OutputVariableMode
   readonly updateVariable?: string
-  readonly mode: 'text' | 'value' | 'html' | 'list'
+  readonly mode: 'text' | 'value' | 'html' | 'list' | 'ai-dom' | 'ai-screenshot'
   readonly rowSelector?: string
   readonly fields?: readonly ExtractField[]
   readonly transform?: ExtractTransform
@@ -597,6 +611,7 @@ export type ValidationCode =
   | 'switch-duplicate-case'
   | 'switch-ai-reason-output-invalid'
   | 'image-recognition-invalid'
+  | 'ai-element-extract-invalid'
   | 'list-row-action-invalid'
   | 'missing-entry-workflow'
   | 'subflow-cycle'

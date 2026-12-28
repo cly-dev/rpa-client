@@ -4,7 +4,7 @@ interface BrowserSession { readonly driver: BrowserDriver }
 
 const PAGE_METHODS = new Set([
   'openPage', 'reloadPage', 'hover', 'click', 'waitUntilEnabled', 'selectOption', 'type', 'extract', 'waitForLoading',
-  'downloadFile', 'uploadFileFromUrl', 'extractList', 'extractListAuto', 'extractListAi', 'operateListRows', 'waitForResponse',
+  'downloadFile', 'uploadFileFromUrl', 'extractList', 'extractListAuto', 'extractListAi', 'extractElementAi', 'operateListRows', 'waitForResponse',
   'waitForUrl', 'elementState', 'waitForPageSettled',
 ])
 

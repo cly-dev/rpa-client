@@ -1,3 +1,4 @@
+import { isAiElementExtractMode } from '@graph/element-extraction.ts'
 import { taskOutputMappings } from '@graph/parallel-tasks.ts'
 import { approvalOutputName } from '../graph/approval-outputs.ts'
 import { reviewOutputs } from '../graph/approval-review.ts'
@@ -72,7 +73,12 @@ function dryStep(
     return { message: '人工审批（试运行自动通过）', branch: 'approved', outputs: { ...reviewOutputs(content === undefined ? undefined : { content, plainText: typeof content === 'string' ? content : JSON.stringify(content, null, 2), modified: false, comment: '' }, approvalOutputName(node.config)), approved: true, decision: 'approved', comment: '', approverName: '试运行', decidedAt: new Date().toISOString() } }
   }
   if (node.config.type === 'extract') {
-    return { message: `${NODE_CATALOG[node.type].title} → ${node.config.outputName || 'text'}（未操作网页）`, outputs: { [node.config.outputName || 'text']: '（试运行）示例文本' } }
+    const config = node.config
+    if (isAiElementExtractMode(config.mode)) {
+      const sample = Object.fromEntries((config.ai?.fields ?? []).map(field => [field.trim(), '']))
+      return { message: 'AI 元素提取试运行（未读取网页或调用模型）', outputs: { [config.outputName || 'text']: sample } }
+    }
+    return { message: `${NODE_CATALOG[node.type].title} → ${config.outputName || 'text'}（未操作网页）`, outputs: { [config.outputName || 'text']: '（试运行）示例文本' } }
   }
   if (node.config.type === 'list-row-action') {
     const source = walkPath(resolveBinding(outputs, node.config.source), node.config.sourcePath)

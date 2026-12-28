@@ -1,4 +1,5 @@
-import { NODE_TYPES, type ForEachConfig, type JsonValue, type ListRowMatchedAction, type NodeConfig, type NodeType, type OutputVariableMode, type ValueBinding, type WorkflowGraph } from './types.ts'
+import { isAiElementExtractMode } from './element-extraction.ts'
+import { listRowAiFillAttempts, NODE_TYPES, type ForEachConfig, type JsonValue, type ListRowMatchedAction, type NodeConfig, type NodeType, type OutputVariableMode, type ValueBinding, type WorkflowGraph } from './types.ts'
 import { normalizeImageRecognitionMaxImages } from './image-recognition-limits.ts'
 import { normalizeNotificationNode } from './notification-node.ts'
 import { DEFAULT_WINDOW_LOOP } from './window-loop.ts'
@@ -77,7 +78,31 @@ function parseConfig(type: NodeType, value: unknown, path: string, depth = 0): N
         rowSelector: typeof value.rowSelector === 'string' ? value.rowSelector : '',
         actionRowOffset: value.actionRowOffset === -1 || value.actionRowOffset === 1 ? value.actionRowOffset : 0,
         matchFields: Array.isArray(value.matchFields) ? value.matchFields.filter(isRecord).map(field => ({ selectorMode: field.selectorMode === 'class-contains' ? 'class-contains' : 'css', rowSelector: typeof field.rowSelector === 'string' ? field.rowSelector : '', dataPath: typeof field.dataPath === 'string' ? field.dataPath : '', matchMode: field.matchMode === 'contains' ? 'contains' : 'exact', readMode: field.readMode === 'value' || field.readMode === 'attribute' ? field.readMode : 'text', attribute: typeof field.attribute === 'string' ? field.attribute : '', trim: field.trim !== false, ignoreCase: field.ignoreCase === true })) : [],
-        matchedActions: Array.isArray(value.matchedActions) ? value.matchedActions.filter(isRecord).map((action): ListRowMatchedAction | undefined => { const applyTo = ['first', 'remaining'].includes(String(action.applyTo)) ? action.applyTo as 'first' | 'remaining' : 'all'; const advancedEnabled = action.advancedEnabled === true; return action.type === 'click' ? { type: 'click', selector: typeof action.selector === 'string' ? action.selector : '', advancedEnabled, applyTo } : action.type === 'select' ? { type: 'select', selector: typeof action.selector === 'string' ? action.selector : '', value: typeof action.value === 'string' ? action.value : '', dataPath: typeof action.dataPath === 'string' ? action.dataPath : '', advancedEnabled, applyTo, ...(typeof action.firstValue === 'string' ? { firstValue: action.firstValue } : {}), ...(typeof action.remainingValue === 'string' ? { remainingValue: action.remainingValue } : {}) } : action.type === 'upload' ? { type: 'upload', selector: typeof action.selector === 'string' ? action.selector : '', triggerSelector: typeof action.triggerSelector === 'string' ? action.triggerSelector : '', dataPath: typeof action.dataPath === 'string' ? action.dataPath : '', advancedEnabled, applyTo } : action.type === 'type' ? { type: 'type', selector: typeof action.selector === 'string' ? action.selector : '', value: typeof action.value === 'string' ? action.value : '', dataPath: typeof action.dataPath === 'string' ? action.dataPath : '', inputMode: action.inputMode === 'append' ? 'append' : 'replace', advancedEnabled, applyTo, ...(typeof action.firstValue === 'string' ? { firstValue: action.firstValue } : {}), ...(typeof action.remainingValue === 'string' ? { remainingValue: action.remainingValue } : {}) } : undefined }).filter((action): action is ListRowMatchedAction => action !== undefined) : [],
+        matchedActions: Array.isArray(value.matchedActions) ? value.matchedActions.filter(isRecord).map((action): ListRowMatchedAction | undefined => {
+          const applyTo: NonNullable<ListRowMatchedAction['applyTo']> = action.applyTo === 'first' || action.applyTo === 'remaining' ? action.applyTo : 'all'
+          const common = { selector: typeof action.selector === 'string' ? action.selector : '', advancedEnabled: action.advancedEnabled === true, applyTo }
+          const dataPath = typeof action.dataPath === 'string' ? action.dataPath : ''
+          if (action.type === 'click') return { ...common, type: 'click' }
+          if (action.type === 'upload') return { ...common, type: 'upload', dataPath, triggerSelector: typeof action.triggerSelector === 'string' ? action.triggerSelector : '' }
+          const input = {
+            ...common, dataPath, value: typeof action.value === 'string' ? action.value : '',
+            ...(typeof action.firstValue === 'string' ? { firstValue: action.firstValue } : {}),
+            ...(typeof action.remainingValue === 'string' ? { remainingValue: action.remainingValue } : {}),
+          }
+          if (action.type === 'select') return { ...input, type: 'select' }
+          if (action.type === 'type') {
+            const ai = isRecord(action.aiFill) ? action.aiFill : undefined
+            return {
+              ...input, type: 'type', inputMode: action.inputMode === 'append' ? 'append' : 'replace',
+              ...(ai ? { aiFill: {
+                enabled: ai.enabled === true, prompt: typeof ai.prompt === 'string' ? ai.prompt : '',
+                llmId: typeof ai.llmId === 'string' ? ai.llmId : undefined,
+                includeRowText: ai.includeRowText === true, includeCurrentValue: ai.includeCurrentValue === true,
+                maxAttempts: listRowAiFillAttempts(ai.maxAttempts),
+              } } : {}),
+            }
+          }
+        }).filter((action): action is ListRowMatchedAction => action !== undefined) : [],
         unmatchedMode: value.unmatchedMode === 'delete' ? 'delete' : 'keep',
         deleteSelector: typeof value.deleteSelector === 'string' ? value.deleteSelector : '',
         confirmSelector: typeof value.confirmSelector === 'string' ? value.confirmSelector : '',
@@ -131,7 +156,7 @@ function parseConfig(type: NodeType, value: unknown, path: string, depth = 0): N
       const transform = isRecord(value.transform) ? value.transform : undefined
       const operation = transform?.operation === 'uppercase' || transform?.operation === 'lowercase' || transform?.operation === 'regex' || transform?.operation === 'replace' || transform?.operation === 'json-parse' || transform?.operation === 'json-stringify' ? transform.operation : 'trim'
       const ai = isRecord(value.ai) ? { enabled: value.ai.enabled === true, fields: Array.isArray(value.ai.fields) ? value.ai.fields.filter((item): item is string => typeof item === 'string' && item.trim() !== '') : [], prompt: typeof value.ai.prompt === 'string' ? value.ai.prompt : '', llmId: typeof value.ai.llmId === 'string' ? value.ai.llmId : undefined } : undefined
-      return { type: 'extract', ...(value.locatorMode === 'container' || value.locatorMode === 'text' ? { locatorMode: value.locatorMode } : {}), selector: typeof value.selector === 'string' ? value.selector : '', outputName: typeof value.outputName === 'string' && value.outputName.trim() !== '' ? value.outputName : 'text', outputMode: parseOutputMode(value.outputMode), updateVariable: typeof value.updateVariable === 'string' ? value.updateVariable : '', mode: value.mode === 'value' || value.mode === 'html' || value.mode === 'list' ? value.mode : 'text', rowSelector: typeof value.rowSelector === 'string' ? value.rowSelector : '', fields: Array.isArray(value.fields) ? value.fields.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.selector === 'string').map(item => ({ name: item.name as string, selector: item.selector as string, attribute: typeof item.attribute === 'string' ? item.attribute : undefined })) : [], transform: transform === undefined ? undefined : { operation, pattern: typeof transform.pattern === 'string' ? transform.pattern : '', replacement: typeof transform.replacement === 'string' ? transform.replacement : '' }, ai }
+      return { type: 'extract', ...(value.locatorMode === 'container' || value.locatorMode === 'text' ? { locatorMode: value.locatorMode } : {}), selector: typeof value.selector === 'string' ? value.selector : '', outputName: typeof value.outputName === 'string' && value.outputName.trim() !== '' ? value.outputName : 'text', outputMode: parseOutputMode(value.outputMode), updateVariable: typeof value.updateVariable === 'string' ? value.updateVariable : '', mode: value.mode === 'value' || value.mode === 'html' || value.mode === 'list' || isAiElementExtractMode(value.mode) ? value.mode : 'text', rowSelector: typeof value.rowSelector === 'string' ? value.rowSelector : '', fields: Array.isArray(value.fields) ? value.fields.filter(item => isRecord(item) && typeof item.name === 'string' && typeof item.selector === 'string').map(item => ({ name: item.name as string, selector: item.selector as string, attribute: typeof item.attribute === 'string' ? item.attribute : undefined })) : [], transform: transform === undefined ? undefined : { operation, pattern: typeof transform.pattern === 'string' ? transform.pattern : '', replacement: typeof transform.replacement === 'string' ? transform.replacement : '' }, ai }
     }
     case 'wait':
       return {

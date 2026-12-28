@@ -1,3 +1,5 @@
+import { orderedAiFillValues, type AiFillInput, type AiFillRow } from './list-row-ai-fill.ts'
+import { aiElementExtractFieldsError, isAiElementExtractMode, type AiElementExtractMode } from '@graph/element-extraction.ts'
 import { isWorkflowFile } from '@graph/workflow-file.ts'
 import { executeParallelTasks } from './parallel-tasks.ts'
 import { NODE_CATALOG, newId } from '@graph/catalog.ts'
@@ -7,6 +9,7 @@ import { redactLogUrl } from './log-url.ts'
 import { safeErrorMessage } from './error-message.ts'
 import { reviewOutputs, approvalReviewFromPrompt } from '../graph/approval-review.ts'
 import type { AgentOutputField, ElementLocator, JsonValue, ListRowMatchedAction, LoopConditionClause, NodeOutputs, WorkflowGraph, WorkflowNode, WorkflowLlmConfig, WorkflowFileReference } from '@graph/types.ts'
+import { listRowAiFillAttempts } from '@graph/types.ts'
 import { asText, walkJsonPath, walkPath } from './bindings.ts'
 import { walkGraph, type RunHandlers, type RunLogLine, type RunState, type StepResult, type WindowLoopProgress } from './walk.ts'
 import { assignVariable, initialContextValues, resolveBindingInContext, resolveExpression, resolveRequestBody, resolveRequestBodyPreview, runtimeInputValues, type WorkflowContext } from './context.ts'
@@ -67,14 +70,28 @@ export interface VisionRecognitionDecision {
   readonly caseEvaluations: readonly VisionCaseEvaluation[]
 }
 
+type ListRowInputOperation = {
+  readonly type: 'type'
+  readonly selector: string
+  readonly inputMode: 'replace' | 'append'
+  readonly applyTo?: 'all' | 'first' | 'remaining'
+  readonly remainingValue?: string
+  readonly aiFill?: { readonly includeRowText?: boolean; readonly includeCurrentValue?: boolean }
+}
+
+type ListRowAiFill = (
+  step: number, rows: readonly AiFillRow[], signal: AbortSignal,
+  validateValues?: (values: readonly string[]) => Promise<string | undefined>,
+) => Promise<readonly string[]>
+
 export interface ListRowOperationRequest {
   readonly containerSelector: string
   readonly rowSelectorMode: 'css' | 'class-contains'
   readonly rowSelector: string
   readonly actionRowOffset?: -1 | 0 | 1
   readonly matchFields: readonly { readonly selector: string; readonly matchMode: 'exact' | 'contains'; readonly readMode: 'text' | 'value' | 'attribute'; readonly attribute?: string; readonly trim: boolean; readonly ignoreCase: boolean }[]
-  readonly items: readonly { readonly index: number; readonly matchValues: readonly string[]; readonly actionValues: readonly string[]; readonly firstActionValues?: readonly string[]; readonly remainingActionValues?: readonly string[] }[]
-  readonly actions: readonly ({ readonly type: 'type'; readonly selector: string; readonly inputMode: 'replace' | 'append'; readonly applyTo?: 'all' | 'first' | 'remaining'; readonly remainingValue?: string } | { readonly type: 'click'; readonly selector: string; readonly applyTo?: 'all' | 'first' | 'remaining' } | { readonly type: 'select'; readonly selector: string; readonly applyTo?: 'all' | 'first' | 'remaining'; readonly remainingValue?: string } | { readonly type: 'upload'; readonly selector: string; readonly triggerSelector?: string; readonly applyTo?: 'all' | 'first' | 'remaining' })[]
+  readonly items: readonly { readonly index: number; readonly matchValues: readonly string[]; readonly actionValues: readonly string[]; readonly firstActionValues?: readonly string[]; readonly remainingActionValues?: readonly string[]; readonly fillWithAi?: ListRowAiFill }[]
+  readonly actions: readonly (ListRowInputOperation | { readonly type: 'click'; readonly selector: string; readonly applyTo?: 'all' | 'first' | 'remaining' } | { readonly type: 'select'; readonly selector: string; readonly applyTo?: 'all' | 'first' | 'remaining'; readonly remainingValue?: string } | { readonly type: 'upload'; readonly selector: string; readonly triggerSelector?: string; readonly applyTo?: 'all' | 'first' | 'remaining' })[]
   readonly unmatchedMode: 'keep' | 'delete'
   readonly deleteSelector: string
   readonly confirmSelector: string
@@ -84,6 +101,7 @@ export interface ListRowOperationRequest {
   readonly duplicateMatchAction: 'first' | 'all'
   readonly emptySourceAction: 'keep' | 'delete-all' | 'stop'
   readonly timeoutMs: number
+  readonly aiFillSignal?: AbortSignal
   readonly trace?: (message: string) => void
 }
 
@@ -103,6 +121,14 @@ export type ResolvedApiFormField = { readonly name: string; readonly type: 'text
 
 export type OpenLoopWindow = (signal: AbortSignal) => Promise<{ readonly driver: BrowserDriver; close(): Promise<void> }>
 
+export interface AiElementExtractRequest {
+  readonly mode: AiElementExtractMode
+  readonly selector: string
+  readonly fields: readonly string[]
+  readonly prompt: string
+  readonly timeoutMs: number
+}
+
 export interface BrowserDriver {
   reloadPage?(timeoutMs: number): Promise<void>
   captureTimeoutScreenshot?(): Promise<string>
@@ -119,6 +145,8 @@ export interface BrowserDriver {
   extractList?(rowSelector: string, fields: readonly { name: string; selector: string; attribute?: string }[]): Promise<readonly Record<string, import('@graph/types.ts').JsonValue>[]>
   extractListAuto?(containerSelector: string): Promise<readonly Record<string, import('@graph/types.ts').JsonValue>[]>
   extractListAi?(containerSelector: string, fields: readonly string[], prompt: string, llm: WorkflowLlmConfig): Promise<readonly Record<string, import('@graph/types.ts').JsonValue>[]>
+  extractElementAi?(request: AiElementExtractRequest, llm: WorkflowLlmConfig): Promise<Readonly<Record<string, JsonValue>>>
+  generateListAiFill?(input: AiFillInput, llm: WorkflowLlmConfig, signal: AbortSignal): Promise<unknown>
   generateText?(prompt: string, llm: WorkflowLlmConfig, systemPrompt?: string): Promise<string>
   generateAgent?(task: string, systemPrompt: string, outputs: readonly AgentOutputField[], llm: WorkflowLlmConfig): Promise<Readonly<Record<string, JsonValue>>>
   generateCondition?(content: string, requirement: string, llm: WorkflowLlmConfig): Promise<{ matched: boolean; reason: string }>
@@ -197,6 +225,7 @@ function resolveRowTemplate(template: string, item: JsonValue, index: number, co
 }
 
 function resolveMatchedActionValue(action: ListRowMatchedAction, item: JsonValue, index: number, context: WorkflowContext): string {
+  if (action.type === 'type' && action.aiFill?.enabled) return ''
   if (action.type === 'click' || action.type === 'upload' && !action.dataPath?.trim()) return ''
   const dataPath = action.dataPath?.trim() ?? ''
   if (dataPath !== '') return rowTemplateText(walkJsonPath(item, dataPath))
@@ -489,7 +518,7 @@ async function liveStep(
   iteration?.signal.throwIfAborted()
   // A transport error after a POST/PATCH may occur after the business write succeeds.
   const allowRetry = !afterWindowApproval || node.config.type !== 'api-request' || !/^(POST|PATCH)$/i.test(node.config.method)
-  const runAttempt = (work: Parameters<typeof attempt>[1], timeoutMs?: number) => attempt(node, work, driver, context, timeoutMs, iteration, allowRetry)
+  const runAttempt = (work: Parameters<typeof attempt>[1], timeoutMs?: number, retry = allowRetry) => attempt(node, work, driver, context, timeoutMs, iteration, retry)
   // 页面可能在上一个点击、提交或脚本执行后发生了重定向。
   // 条件节点和变量绑定都应该读取当前页面，而不是上一个节点留下的快照。
   if (driver.currentUrl !== undefined) context.page.url = driver.currentUrl()
@@ -850,17 +879,71 @@ async function liveStep(
   }
   if (node.config.type === 'list-row-action') {
     const config = node.config
+    const bound = resolveBindingInContext(config.source, context)
+    const source = config.sourcePath.trim() === '' ? bound : walkJsonPath(bound, config.sourcePath)
+    // Replaying a failed AI operation could repeat writes or clicks from earlier groups.
+    const aiAttemptsPerGroup = config.matchedActions.reduce((total, action) => (
+      total + (action.type === 'type' && action.aiFill?.enabled ? listRowAiFillAttempts(action.aiFill.maxAttempts) : 0)
+    ), 0)
+    const hasAiFill = aiAttemptsPerGroup > 0
+    const pageActionBudget = Math.max(1, config.matchedActions.length + config.maxDeleteCount)
+    const aiBudget = Array.isArray(source) ? source.length * aiAttemptsPerGroup : 0
+    const timeout = Math.min(2_147_483_647, node.execution.timeoutMs * (pageActionBudget + aiBudget))
     return runAttempt(async (trace): Promise<StepResult> => {
       if (driver.operateListRows === undefined) throw new Error('当前浏览器驱动不支持列表行操作')
-      const bound = resolveBindingInContext(config.source, context)
-      const source = config.sourcePath.trim() === '' ? bound : walkJsonPath(bound, config.sourcePath)
       if (!Array.isArray(source)) throw new Error('目标数据必须是数组；请检查数据源和字段路径')
-      const items = source.map((item, index) => ({
+      const generate = driver.generateListAiFill?.bind(driver)
+      const aiModels = config.matchedActions.map((action, index) => {
+        if (action.type !== 'type' || !action.aiFill?.enabled) return undefined
+        if (!generate) throw new Error('当前运行器不支持列表行 AI 填值')
+        const id = action.aiFill.llmId?.trim()
+        const llm = id ? context.llms?.[id] ?? (context.llm?.id === id ? context.llm : undefined)
+          : context.llm ?? Object.values(context.llms ?? {}).find(model => model.enabled)
+        if (!llm?.enabled) throw new Error(`操作 ${index + 1} 的 AI 填值需要选择可用模型`)
+        return { llm, prompt: action.aiFill.prompt, maxAttempts: listRowAiFillAttempts(action.aiFill.maxAttempts) }
+      })
+      const aiFillSignal = hasAiFill
+        ? AbortSignal.any([AbortSignal.timeout(Math.max(1, timeout - 50)), ...(iteration ? [iteration.signal] : [])])
+        : undefined
+      const matchFieldNames = config.matchFields.map(field => field.dataPath)
+      const items: ListRowOperationRequest['items'] = source.map((item, index) => ({
         index,
         matchValues: config.matchFields.map(field => rowTemplateText(walkJsonPath(item, field.dataPath))),
         actionValues: config.matchedActions.map(action => resolveMatchedActionValue(action, item, index, context)),
         firstActionValues: config.matchedActions.map(action => action.type === 'type' || action.type === 'select' ? resolveRowTemplate(action.firstValue ?? '', item, index, context) : ''),
         remainingActionValues: config.matchedActions.map(action => action.type === 'type' || action.type === 'select' ? resolveRowTemplate(action.remainingValue ?? '', item, index, context) : ''),
+        ...(hasAiFill ? { fillWithAi: (async (step, rows, signal, validateValues) => {
+          const model = aiModels[step]
+          if (!model || !generate) throw new Error('AI 填值配置缺失')
+          const prompt = requireText(resolveRowTemplate(model.prompt, item, index, context), `操作 ${step + 1} 的 AI 提示词`)
+          const input = { prompt, item: redactLogValue(item), matchFields: matchFieldNames, rows }
+          const label = `目标数据第 ${index + 1} 条，操作 ${step + 1}：AI 填值`
+          let failure = ''
+          for (let attempt = 1; attempt <= model.maxAttempts; attempt += 1) {
+            signal.throwIfAborted()
+            const requestController = new AbortController()
+            const cancel = () => requestController.abort(signal.reason)
+            signal.addEventListener('abort', cancel, { once: true })
+            let values: readonly string[] | undefined
+            try {
+              const output = await withTimeout(() => generate(input, model.llm, requestController.signal), node.execution.timeoutMs, requestController)
+              values = orderedAiFillValues(output, rows.length)
+            } catch (error) {
+              signal.throwIfAborted()
+              failure = safeErrorMessage(error)
+            } finally {
+              signal.removeEventListener('abort', cancel)
+            }
+            if (values !== undefined) {
+              const invalid = await validateValues?.(values)
+              signal.throwIfAborted()
+              if (invalid === undefined) return values
+              failure = invalid
+            }
+            if (attempt < model.maxAttempts) trace(`${label}第 ${attempt}/${model.maxAttempts} 次失败，将重试：${failure}`)
+          }
+          throw new Error(`${label}尝试 ${model.maxAttempts} 次后失败：${failure}`)
+        }) satisfies ListRowAiFill } : {}),
       }))
       const classContainsSelector = (value: string): string => {
         const normalized = value.trim()
@@ -885,21 +968,35 @@ async function liveStep(
           return { selector: field.selectorMode === 'class-contains' ? classContainsSelector(selectorValue) : selectorValue, matchMode: field.matchMode === 'contains' ? 'contains' : 'exact', readMode: field.readMode, attribute: field.attribute, trim: field.trim !== false, ignoreCase: field.ignoreCase === true }
         }),
         items,
-        actions: config.matchedActions.map(action => action.type === 'type' ? { type: 'type', selector: String(resolveExpression(action.selector, context)), inputMode: action.inputMode ?? 'replace', applyTo: action.applyTo ?? 'all', remainingValue: action.remainingValue } : action.type === 'select' ? { type: 'select', selector: String(resolveExpression(action.selector, context)), applyTo: action.applyTo ?? 'all', remainingValue: action.remainingValue } : action.type === 'upload' ? { type: 'upload', selector: String(resolveExpression(action.selector, context)), triggerSelector: String(resolveExpression(action.triggerSelector ?? '', context)), applyTo: action.applyTo ?? 'all' } : { type: 'click', selector: String(resolveExpression(action.selector, context)), applyTo: action.applyTo ?? 'all' }),
+        actions: config.matchedActions.map(action => {
+          const selector = String(resolveExpression(action.selector, context))
+          const applyTo = action.applyTo ?? 'all'
+          if (action.type === 'type') {
+            const ai = action.aiFill
+            return ai?.enabled ? {
+              type: 'type', selector: requireText(selector, 'AI 填值的行内目标选择器'), inputMode: 'replace',
+              aiFill: { includeRowText: ai.includeRowText, includeCurrentValue: ai.includeCurrentValue },
+            } : { type: 'type', selector, inputMode: action.inputMode ?? 'replace', applyTo, remainingValue: action.remainingValue }
+          }
+          if (action.type === 'select') return { type: 'select', selector, applyTo, remainingValue: action.remainingValue }
+          if (action.type === 'upload') return { type: 'upload', selector, applyTo, triggerSelector: String(resolveExpression(action.triggerSelector ?? '', context)) }
+          return { type: 'click', selector, applyTo }
+        }),
         unmatchedMode: config.unmatchedMode,
         deleteSelector: String(resolveExpression(config.deleteSelector, context)),
         confirmSelector: String(resolveExpression(config.confirmSelector ?? '', context)),
         waitAfterDeleteMs: config.waitAfterDeleteMs,
         maxDeleteCount: config.maxDeleteCount,
         missingMatchAction: config.missingMatchAction,
-        duplicateMatchAction: config.duplicateMatchAction,
+        duplicateMatchAction: config.duplicateMatchAction === 'first' ? 'first' : 'all',
         emptySourceAction: config.emptySourceAction,
         timeoutMs: node.execution.timeoutMs,
+        aiFillSignal,
         trace,
       })
       trace(`列表行操作完成：匹配 ${result.matchedCount} 行，更新 ${result.updatedCount} 行，删除 ${result.deletedCount} 行，剩余 ${result.finalPageRows} 行`)
       return { message: `列表行操作完成：更新 ${result.updatedCount} 行，删除 ${result.deletedCount} 行`, outputs: { [config.outputName || 'listOperationResult']: result as unknown as JsonValue } }
-    }, Math.max(node.execution.timeoutMs, node.execution.timeoutMs * Math.max(1, config.matchedActions.length + config.maxDeleteCount)))
+    }, timeout, allowRetry && !hasAiFill)
   }
   if (node.config.type === 'page-action') {
     const config = node.config
@@ -1150,6 +1247,30 @@ async function liveStep(
       return { message: '代码执行完成', outputs: result }
     }
     if (config.type === 'extract') {
+      if (isAiElementExtractMode(config.mode)) {
+        const fields = (config.ai?.fields ?? []).map(field => field.trim())
+        const fieldError = aiElementExtractFieldsError(fields)
+        if (fieldError) throw new Error(fieldError)
+        const llmId = config.ai?.llmId?.trim()
+        const llm = llmId ? context.llms?.[llmId] ?? (context.llm?.id === llmId ? context.llm : undefined)
+          : context.llm ?? Object.values(context.llms ?? {}).find(item => item.enabled)
+        if (!llm) throw new Error('AI 元素提取未找到所选模型，请在 AI 配置中选择可用模型')
+        if (!llm.enabled) throw new Error(`AI 配置「${llm.name}」未启用`)
+        if (!driver.extractElementAi) throw new Error('当前浏览器驱动不支持 AI 元素提取')
+        const configuredSelector = selectorText(config.selector).trim()
+        const resolvedSelector = resolveExpression(configuredSelector, context)
+        if (resolvedSelector !== null && typeof resolvedSelector !== 'string') throw new Error('目标区域选择器必须是文本')
+        const selector = configuredSelector ? requireText(resolvedSelector ?? '', '目标区域选择器') : ''
+        const result = await driver.extractElementAi({
+          mode: config.mode,
+          selector,
+          fields,
+          prompt: asText(resolveExpression(config.ai?.prompt ?? '', context)),
+          timeoutMs: node.execution.timeoutMs,
+        }, llm)
+        const value = config.transform === undefined ? result : transformExtractValue(result, config.transform)
+        return { message: `${config.mode === 'ai-dom' ? 'AI DOM 提取' : 'AI 截图提取'}完成，共 ${fields.length} 个字段`, outputs: { [config.outputName || 'text']: value } }
+      }
       if (config.mode === 'list') {
         const container = requireText(String(resolveExpression(config.rowSelector ?? '', context)), '列表容器')
         const selectedLlm = (config.ai?.llmId !== undefined ? context.llms?.[config.ai.llmId] : undefined)
