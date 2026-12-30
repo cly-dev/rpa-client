@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createDefaultTemplate, createEdge, createNode } from '@graph/index.ts'
+import { timeoutScreenshotInLog } from '../shared/timeout-screenshot.ts'
 import type { BrowserDriver } from './browser-run.ts'
 import { runBrowser } from './browser-run.ts'
 
@@ -62,5 +63,29 @@ describe('wait condition node', () => {
     const state = await runBrowser(waitGraph('hidden'), driver(waitFor), { onUpdate() {}, wait: async () => {} }, { allowExistingPage: true })
     expect(state.status).toBe('succeeded')
     expect(waitFor).toHaveBeenCalledWith(12_000, '#ready', 'hidden')
+  })
+
+  it.each([
+    { mode: 'visible', reason: '等待元素出现超时（12000ms）', diagnostic: '超时诊断' },
+    { mode: 'hidden', reason: '等待节点元素定位存在歧义', diagnostic: '等待失败诊断' },
+  ] as const)('keeps the $mode wait failure and adds a previewable screenshot', async ({ mode, reason, diagnostic }) => {
+    const graph = waitGraph(mode)
+    const name = '1790000000000-12345678-abcd-4000-8000-123456789abc.png'
+    const captureTimeoutScreenshot = vi.fn(async () => `/diagnostics/page-timeouts/${name}`)
+    const waitForCondition = vi.fn(async () => { throw new Error(reason) })
+    const state = await runBrowser(graph, {
+      ...driver(vi.fn()),
+      currentUrl: () => 'https://example.com/current?token=private-token',
+      waitForCondition,
+      captureTimeoutScreenshot,
+    }, { onUpdate() {}, wait: async () => {} }, { allowExistingPage: true })
+    expect(state.status).toBe('failed')
+    expect(captureTimeoutScreenshot).toHaveBeenCalledOnce()
+    const logs = state.logs.filter(line => line.nodeId === graph.nodes[1]!.id).map(line => line.message)
+    expect(logs.at(-1)).toContain(reason)
+    const evidence = logs.find(message => message.includes('；页面截图：'))
+    expect(timeoutScreenshotInLog(evidence ?? '')).toEqual({
+      name, text: `第 1 次${diagnostic}：当前 URL：https://example.com/current?token=******`,
+    })
   })
 })

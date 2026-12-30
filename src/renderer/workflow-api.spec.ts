@@ -50,13 +50,14 @@ it('loads every AI configuration page with the service JWT', async () => {
   const config = { id: 'model-one', name: '模型', enabled: true, model: 'test', baseUrl: '', chatPath: '', apiKey: '', maxTokens: 100 }
   const fetcher = vi.fn().mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ code: 0, data: { items: [config], total: 2 } }) })
     .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ code: 0, data: { items: [{ ...config, id: 'model-two' }], total: 2 } }) })
+    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ code: 0, data: { items: [{ ...config, id: 'new-model' }], total: 1 } }) })
   vi.stubGlobal('fetch', fetcher)
   expect((await loadServiceLlmConfigs('http://service.test')).map(item => item.id)).toEqual(['model-one', 'model-two'])
   expect(fetcher.mock.calls[1]?.[0]).toContain('page=2')
   expect(fetcher.mock.calls[0]?.[1]?.headers.Authorization).toBe('Bearer header.payload.signature')
   expect(fetcher.mock.calls[1]?.[1]?.headers.Authorization).toBe('Bearer header.payload.signature')
-  expect((await loadServiceLlmConfigs('http://service.test')).map(item => item.id)).toEqual(['model-one', 'model-two'])
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect((await loadServiceLlmConfigs('http://service.test')).map(item => item.id)).toEqual(['new-model'])
+  expect(fetcher).toHaveBeenCalledTimes(3)
 })
 
 it('clears the session after an unauthorized business response', async () => {

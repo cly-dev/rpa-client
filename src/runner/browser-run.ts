@@ -8,6 +8,7 @@ import { FileDownloadError } from './file-download.ts'
 import { redactLogUrl } from './log-url.ts'
 import { safeErrorMessage } from './error-message.ts'
 import { reviewOutputs, approvalReviewFromPrompt } from '../graph/approval-review.ts'
+import type { ListRowAiModelLookup } from '@graph/service-llms.ts'
 import type { AgentOutputField, ElementLocator, JsonValue, ListRowMatchedAction, LoopConditionClause, NodeOutputs, WorkflowGraph, WorkflowNode, WorkflowLlmConfig, WorkflowFileReference } from '@graph/types.ts'
 import { listRowAiFillAttempts } from '@graph/types.ts'
 import { asText, walkJsonPath, walkPath } from './bindings.ts'
@@ -129,6 +130,14 @@ export interface AiElementExtractRequest {
   readonly timeoutMs: number
 }
 
+export type PreparedPageClick = (signal?: AbortSignal) => Promise<void>
+export interface PageRecoveryRequest {
+  readonly selector: string
+  readonly target: 'visible' | 'hidden' | 'click'
+  readonly pageUrl: string
+  readonly failure: 'timeout' | 'missing' | 'ambiguous'
+}
+
 export interface BrowserDriver {
   reloadPage?(timeoutMs: number): Promise<void>
   captureTimeoutScreenshot?(): Promise<string>
@@ -136,7 +145,9 @@ export interface BrowserDriver {
   downloadFile?(selector: string, timeoutMs: number, maxBytes: number, signal?: AbortSignal): Promise<WorkflowFileReference>
   openPage(url: string, timeoutMs?: number): Promise<void>
   hover?(selector: string, timeoutMs?: number): Promise<void>
-  click(selector: string, timeoutMs?: number): Promise<void>
+  click(selector: string, timeoutMs?: number, reportLocator?: (locator: string) => void): Promise<void>
+  preparePageClick?(selector: string, timeoutMs: number, signal?: AbortSignal): Promise<PreparedPageClick>
+  recoverPageTarget?(request: PageRecoveryRequest, llm: WorkflowLlmConfig, signal: AbortSignal, report: (message: string) => void): Promise<PreparedPageClick | void>
   waitUntilEnabled?(selector: string, timeoutMs?: number): Promise<void>
   selectOption?(selector: string, value: string, timeoutMs?: number): Promise<void>
   type(selector: string, text: string, timeoutMs?: number, inputMode?: 'replace' | 'append', inputFormat?: 'text' | 'html'): Promise<void>
@@ -169,6 +180,7 @@ export interface BrowserDriver {
 
 export interface BrowserRunOptions {
   readonly signal?: AbortSignal
+  readonly listRowAiModelLookup?: ListRowAiModelLookup
   /** Parallel tasks must join their approvals before committing outputs. */
   readonly blockingApprovals?: boolean
   readonly executionId?: string
@@ -338,6 +350,7 @@ async function withTimeout<T>(work: () => Promise<T>, ms: number, iteration?: Ab
 }
 
 class RecoverablePageError extends Error {}
+const PAGE_RECOVERY_MS = 20_000
 
 function isTransientPageError(error: unknown): boolean {
   return error instanceof Error && /timeout|timed out|超时|未等到|net::ERR_(?:CONNECTION_RESET|CONNECTION_TIMED_OUT|NETWORK_CHANGED)|execution context was destroyed/i.test(error.message)
@@ -351,16 +364,21 @@ async function attempt(
   timeoutMs = node.execution.timeoutMs,
   iteration?: AbortController,
   allowRetry = true,
+  publishProgress?: (messages: readonly string[]) => void,
 ): Promise<StepResult> {
   if (driver.currentUrl !== undefined) context.page.url = driver.currentUrl()
   const tries = allowRetry ? Math.max(1, node.execution.maxAttempts) : 1
   let last = '执行失败'
-  const refreshOnRetry = node.config.type === 'page-action' && node.config.refreshOnRetry === true
+  const refreshOnRetry = node.config.type === 'page-action' && node.config.refreshOnRetry === true && !node.config.aiRecovery
   const attemptLogs: string[] = []
   for (let index = 0; index < tries; index += 1) {
     const progress: string[] = []
     let active = true
-    const trace = (message: string): void => { if (active) progress.push(message) }
+    const trace = (message: string): void => {
+      if (!active) return
+      if (publishProgress) publishProgress([message])
+      else progress.push(message)
+    }
     try {
       if (refreshOnRetry && index > 0) {
         iteration?.signal.throwIfAborted()
@@ -386,16 +404,19 @@ async function attempt(
       if (node.config.type === 'page-action') last = `页面操作步骤执行失败（${node.config.steps.map((step, stepIndex) => `${stepIndex + 1}.${step.type}`).join(' → ')}）：${last}`
       attemptLogs.push(...progress, `第 ${index + 1}/${tries} 次尝试失败：${last}`)
       const navigation = node.config.type === 'start' || node.config.type === 'open-page'
-      if ((navigation || (node.config.type === 'page-action' && driver.captureTimeoutScreenshot)) && /timeout|timed out|超时|未等到/i.test(last)) {
+      const timedOut = /timeout|timed out|超时|未等到/i.test(last)
+      if (node.config.type === 'wait' || (timedOut && (navigation || (node.config.type === 'page-action' && driver.captureTimeoutScreenshot)))) {
         const url = driver.currentUrl?.()
         const location = url ? redactLogUrl(url) : '(页面已关闭或地址未知)'
+        const locationPreview = location.length > 2_000 ? `${location.slice(0, 2_000)}…` : location
         let screenshot: string
         try {
           screenshot = driver.captureTimeoutScreenshot ? await driver.captureTimeoutScreenshot() : '当前会话无可用截图'
         } catch (captureError) {
           screenshot = `保存失败（${safeErrorMessage(captureError)}）`
         }
-        attemptLogs.push(`第 ${index + 1} 次超时诊断：当前 URL：${location}；页面截图：${screenshot}`)
+        const diagnostic = timedOut ? '超时诊断' : '等待失败诊断'
+        attemptLogs.push(`第 ${index + 1} 次${diagnostic}：当前 URL：${locationPreview}；页面截图：${screenshot}`)
       }
       const count = Number(context.failures[node.id] ?? 0) + 1
       context.failures[node.id] = count
@@ -512,13 +533,75 @@ async function liveStep(
   driver: BrowserDriver,
   context: WorkflowContext,
   loops: Map<string, LoopProgress>,
+  logProgress: (messages: readonly string[]) => void,
   iteration?: AbortController,
   afterWindowApproval = false,
+  options: Pick<BrowserRunOptions, 'signal' | 'listRowAiModelLookup'> = {},
 ): Promise<StepResult> {
   iteration?.signal.throwIfAborted()
   // A transport error after a POST/PATCH may occur after the business write succeeds.
   const allowRetry = !afterWindowApproval || node.config.type !== 'api-request' || !/^(POST|PATCH)$/i.test(node.config.method)
-  const runAttempt = (work: Parameters<typeof attempt>[1], timeoutMs?: number, retry = allowRetry) => attempt(node, work, driver, context, timeoutMs, iteration, retry)
+  const recoveryEnabled = (node.config.type === 'page-action' || node.config.type === 'wait' && node.config.mode !== 'duration') && node.config.aiRecovery === true
+  const recoveryController = recoveryEnabled ? new AbortController() : undefined
+  const runAttempt = (work: Parameters<typeof attempt>[1], timeoutMs?: number, retry = allowRetry) =>
+    attempt(node, work, driver, context, timeoutMs, recoveryController ?? iteration, retry, recoveryEnabled ? logProgress : undefined)
+  const recoveredSteps = new Set<number>()
+  const operationSignal = recoveryController
+    ? AbortSignal.any([recoveryController.signal, ...[options.signal, iteration?.signal].filter((item): item is AbortSignal => item !== undefined)])
+    : undefined
+  const withPageRecovery = async (
+    selector: string, target: PageRecoveryRequest['target'], work: () => Promise<PreparedPageClick | void>, step = 0,
+  ): Promise<PreparedPageClick | void> => {
+    if (!recoveryEnabled || !selector.trim()) return work()
+    operationSignal?.throwIfAborted()
+    const pageUrl = driver.currentUrl?.() ?? ''
+    try {
+      return await work()
+    } catch (error) {
+      operationSignal?.throwIfAborted()
+      const reason = safeErrorMessage(error)
+      const failure = /歧义|strict mode violation|匹配到 \d+ 个/i.test(reason) ? 'ambiguous'
+        : /超时|timeout|timed out|未等到/i.test(reason) ? 'timeout'
+          : /未找到|找不到|not found/i.test(reason) ? 'missing' : undefined
+      if (failure === undefined || recoveredSteps.has(step)) throw error
+      recoveredSteps.add(step)
+      const label = step > 0 ? `页面步骤 ${step}` : '等待节点'
+      const llm = context.llm?.enabled ? context.llm : Object.values(context.llms ?? {}).find(model => model.enabled)
+      if (!llm || !driver.recoverPageTarget || !pageUrl || driver.currentUrl?.() !== pageUrl) {
+        logProgress([`${label}未能启动 AI 修正，请检查当前页面和默认 AI 配置`])
+        throw error
+      }
+      const controller = new AbortController()
+      const abort = () => controller.abort(operationSignal?.reason)
+      operationSignal?.addEventListener('abort', abort, { once: true })
+      logProgress([
+        `${label}失败，AI 正在修正：${reason.slice(0, 900)}`,
+        `${label}：原选择器：${formatLogValue(selector)}`,
+      ])
+      try {
+        const prepared = await withTimeout(async () => {
+          if (driver.captureTimeoutScreenshot) {
+            try {
+              const path = await driver.captureTimeoutScreenshot()
+              controller.signal.throwIfAborted()
+              logProgress([`第 1 次 AI 修正诊断：当前 URL：${redactLogUrl(pageUrl).slice(0, 2_000)}；页面截图：${path}`])
+            } catch { /* A screenshot failure must not prevent checking the live page. */ }
+          }
+          controller.signal.throwIfAborted()
+          return driver.recoverPageTarget!({ selector, target, pageUrl, failure }, llm, controller.signal, message => {
+            if (!controller.signal.aborted) logProgress([`${label}：${formatLogValue(message)}`])
+          })
+        }, PAGE_RECOVERY_MS, controller)
+        if (target !== 'click') logProgress([`${label}已通过修正后的等待条件，继续执行`])
+        return prepared
+      } catch (recoveryError) {
+        operationSignal?.throwIfAborted()
+        throw new Error(`${reason}；AI 修正失败：${safeErrorMessage(recoveryError)}`, { cause: error })
+      } finally {
+        operationSignal?.removeEventListener('abort', abort)
+      }
+    }
+  }
   // 页面可能在上一个点击、提交或脚本执行后发生了重定向。
   // 条件节点和变量绑定都应该读取当前页面，而不是上一个节点留下的快照。
   if (driver.currentUrl !== undefined) context.page.url = driver.currentUrl()
@@ -740,6 +823,9 @@ async function liveStep(
     const comparisonPrompt = config.comparisonEnabled === true
       ? String(resolveExpression(config.comparisonPrompt ?? '', context))
       : undefined
+    logProgress(images.flatMap(image => /^https?:\/\//i.test(image.dataUrl)
+      ? [`${image.label} 地址：${formatLogValue(image.dataUrl.replace(/#.*$/, ''))}`]
+      : []))
     const decision = await driver.recognizeImage(images, String(resolveExpression(config.instruction, context)), cases, llm, comparisonPrompt)
     const expectedBranches = cases.map(item => `case-${item.id}`)
     const expectedBranchSet = new Set(expectedBranches)
@@ -897,9 +983,23 @@ async function liveStep(
         if (action.type !== 'type' || !action.aiFill?.enabled) return undefined
         if (!generate) throw new Error('当前运行器不支持列表行 AI 填值')
         const id = action.aiFill.llmId?.trim()
-        const llm = id ? context.llms?.[id] ?? (context.llm?.id === id ? context.llm : undefined)
-          : context.llm ?? Object.values(context.llms ?? {}).find(model => model.enabled)
-        if (!llm?.enabled) throw new Error(`操作 ${index + 1} 的 AI 填值需要选择可用模型`)
+        const models = Object.values(context.llms ?? {})
+        const llm = id
+          ? models.find(model => model.id === id) ?? (context.llm?.id === id ? context.llm : undefined)
+          : context.llm?.enabled ? context.llm : models.find(model => model.enabled)
+        const label = `操作 ${index + 1} 的 AI 填值`
+        if (!llm) {
+          if (id) {
+            const lookup = options.listRowAiModelLookup
+            if (lookup?.notFoundIds.includes(id)) {
+              throw new Error(`${label}无法加载模型（ID：${id}）。RPA 服务 ${lookup.serviceHost} 按 ID 查询返回 HTTP 404（40411）`)
+            }
+            throw new Error(`${label}在本次运行加载的配置中找不到模型（ID：${id}）`)
+          }
+          throw new Error(`${label}找不到已启用的默认模型，请在工作台的 AI 配置中启用模型`)
+        }
+        if (!llm.enabled) throw new Error(`${label}选择的模型「${llm.name}」未启用，请在工作台的 AI 配置中启用它，或选择其他已启用模型`)
+        trace(`${label}使用模型「${llm.name}」（ID：${llm.id.split('::llm::').at(-1)}）`)
         return { llm, prompt: action.aiFill.prompt, maxAttempts: listRowAiFillAttempts(action.aiFill.maxAttempts) }
       })
       const aiFillSignal = hasAiFill
@@ -1009,9 +1109,10 @@ async function liveStep(
     // delays, leaving a small margin so the driver's specific error wins over
     // the outer guard instead of being replaced by a generic node timeout.
     const pageActionTimeoutMs = config.steps.reduce((total, step) => {
-      const stages = step.type === 'click' ? 1 + Number(Boolean(step.beforeHover)) + Number(Boolean(step.waitForVisible)) + Number(step.waitUntilEnabled === true) + Number(step.waitForLoading === true) : 1
+      const stages = step.type === 'click' ? 1 + Number(Boolean(step.beforeHover)) + Number(Boolean(step.waitForVisible)) + Number(step.waitUntilEnabled === true) + Number(step.waitForLoading === true) + Number(recoveryEnabled) : 1
       const operationMs = step.type === 'wait' ? Math.max(node.execution.timeoutMs, step.ms) : stages * node.execution.timeoutMs
-      return total + operationMs + Math.max(0, step.waitAfterMs ?? 0)
+      const recoveryMs = recoveryEnabled && (step.type === 'click' || step.type === 'wait') ? PAGE_RECOVERY_MS : 0
+      return total + operationMs + recoveryMs + Math.max(0, step.waitAfterMs ?? 0)
     }, 1_000) + dropdownWaitCount * dropdownWaitTimeoutMs
     return runAttempt(async (trace): Promise<StepResult> => {
       const result: Record<string, import('@graph/types.ts').JsonValue> = {}
@@ -1019,6 +1120,8 @@ async function liveStep(
       let dispatchedAction = false
       for (const [stepIndex, step] of config.steps.entries()) {
         iteration?.signal.throwIfAborted()
+        if (recoveryEnabled) operationSignal?.throwIfAborted()
+        const waitForVisible = (ms: number, selector: string) => withPageRecovery(selector, 'visible', () => driver.waitFor(ms, selector), stepIndex + 1)
         trace(`页面步骤 ${stepIndex + 1}/${config.steps.length} 开始：${step.type}`)
         try {
           const previousStep = config.steps[stepIndex - 1]
@@ -1032,7 +1135,7 @@ async function liveStep(
             const optionSelector = String(resolveExpression(selectorText(nextStep.selector), context))
             trace(`页面步骤 ${stepIndex + 1}/${config.steps.length} 跳过重复触发器，自动等待下拉选项出现：${displaySelector(optionSelector)}`)
             try {
-              await driver.waitFor(dropdownWaitTimeoutMs, optionSelector)
+              await waitForVisible(dropdownWaitTimeoutMs, optionSelector)
             } catch (error) {
               const detail = error instanceof Error ? error.message : String(error)
               throw new Error(`点击下拉框后未等到选项「${displaySelector(optionSelector)}」出现（${dropdownWaitTimeoutMs}ms）；请检查触发器是否打开下拉框，或选项是否仍在异步加载：${detail}`, { cause: error })
@@ -1046,32 +1149,45 @@ async function liveStep(
             await driver.openPage(lastOpenedUrl, node.execution.timeoutMs)
           }
           if (step.type === 'hover') await driver.hover?.(String(resolveExpression(selectorText(step.selector), context)), node.execution.timeoutMs)
-          if (step.type === 'wait') await driver.waitFor(step.ms, String(resolveExpression(selectorText(step.selector ?? ''), context)))
+          if (step.type === 'wait') await waitForVisible(step.ms, String(resolveExpression(selectorText(step.selector ?? ''), context)))
           if (step.type === 'click') {
             if (step.beforeHover) await driver.hover?.(String(resolveExpression(selectorText(step.beforeHover), context)), node.execution.timeoutMs)
-            if (step.waitForVisible) await driver.waitFor(node.execution.timeoutMs, String(resolveExpression(selectorText(step.waitForVisible), context)))
+            if (step.waitForVisible) await waitForVisible(node.execution.timeoutMs, String(resolveExpression(selectorText(step.waitForVisible), context)))
             const target = requireText(String(resolveExpression(selectorText(step.selector), context)), '点击目标选择器')
             if (step.optionValue !== undefined && driver.selectOption !== undefined) {
+              operationSignal?.throwIfAborted()
               dispatchedAction = true
               await driver.selectOption(target, String(resolveExpression(step.optionValue, context)), node.execution.timeoutMs)
             }
             else {
-              if (step.waitUntilEnabled === true) {
+              const waitUntilEnabled = async (): Promise<void> => {
+                if (step.waitUntilEnabled !== true) return
                 if (driver.waitUntilEnabled === undefined) throw new Error('当前浏览器驱动不支持等待按钮可点击')
                 trace(`等待目标可点击：${displaySelector(target)}`)
                 await driver.waitUntilEnabled(target, node.execution.timeoutMs)
                 trace('目标已可点击')
               }
+              let click: PreparedPageClick = () => driver.click(target, node.execution.timeoutMs, locator => trace(`实际定位：${locator}`))
+              if (recoveryEnabled && driver.preparePageClick) {
+                const prepared = await withPageRecovery(target, 'click', async () => {
+                  await waitUntilEnabled()
+                  return driver.preparePageClick!(target, node.execution.timeoutMs, operationSignal)
+                }, stepIndex + 1)
+                if (!prepared) throw new Error('AI 修正未能确认点击目标')
+                operationSignal?.throwIfAborted()
+                click = prepared
+              } else await waitUntilEnabled()
+              operationSignal?.throwIfAborted()
               trace(`定位并点击目标：${displaySelector(target)}`)
               dispatchedAction = true
-              await driver.click(target, node.execution.timeoutMs)
+              await click(operationSignal)
               trace('点击动作完成')
             }
             if (nextStep?.type === 'click' && isPickedDropdownOption(selectorText(nextStep.selector))) {
               const optionSelector = String(resolveExpression(selectorText(nextStep.selector), context))
               trace(`点击后自动等待下拉选项出现：${displaySelector(optionSelector)}`)
               try {
-                await driver.waitFor(dropdownWaitTimeoutMs, optionSelector)
+                await waitForVisible(dropdownWaitTimeoutMs, optionSelector)
               } catch (error) {
                 const detail = error instanceof Error ? error.message : String(error)
                 throw new Error(`点击下拉框后未等到选项「${displaySelector(optionSelector)}」出现（${dropdownWaitTimeoutMs}ms）；请检查触发器是否打开下拉框，或选项是否仍在异步加载：${detail}`, { cause: error })
@@ -1082,7 +1198,10 @@ async function liveStep(
               if (driver.waitForLoading === undefined) throw new Error('当前浏览器驱动不支持等待加载遮罩')
               const loadingSelector = String(resolveExpression(selectorText(step.loadingSelector ?? ''), context)).trim()
               trace('正在检查点击后的加载状态')
-              const detected = await driver.waitForLoading(loadingSelector, node.execution.timeoutMs)
+              let detected = true
+              await withPageRecovery(loadingSelector, 'hidden', async () => {
+                detected = await driver.waitForLoading!(loadingSelector, node.execution.timeoutMs)
+              }, stepIndex + 1)
               trace(detected ? `点击后检测到加载状态并已等待完成${loadingSelector ? `：${loadingSelector}` : ''}` : '点击后未检测到加载遮罩，继续执行')
             }
           }
@@ -1101,6 +1220,7 @@ async function liveStep(
               text = asText(resolveExpression(asText(bound), context))
             }
             const inputMode = step.inputMode ?? 'replace'
+            operationSignal?.throwIfAborted()
             trace(`页面步骤 ${stepIndex + 1}/${config.steps.length} 输入方式：${inputMode === 'append' ? '拼接到原内容后面' : '替换原内容'}`)
             if (step.inputFormat === 'html') await driver.type(String(resolveExpression(selectorText(step.selector), context)), text, node.execution.timeoutMs, inputMode, 'html')
             else await driver.type(String(resolveExpression(selectorText(step.selector), context)), text, node.execution.timeoutMs, inputMode)
@@ -1112,6 +1232,7 @@ async function liveStep(
             const selector = String(resolveExpression(selectorText(step.selector), context)).trim()
             const triggerSelector = String(resolveExpression(selectorText(step.triggerSelector ?? ''), context)).trim()
             if (selector === '' && triggerSelector === '') throw new Error('请填写隐藏文件控件选择器，或选择页面上的上传按钮')
+            operationSignal?.throwIfAborted()
             trace(`正在从所选链接下载文件：${redactLogUrl(url)}，并交给浏览器上传控件`)
             dispatchedAction = true
             const uploaded = await driver.uploadFileFromUrl(selector, url, node.execution.timeoutMs, triggerSelector || undefined)
@@ -1135,6 +1256,7 @@ async function liveStep(
             + (driver.currentUrl ? `；浏览器当前地址：${pageUrl ? redactLogUrl(pageUrl) : '(空)'}` : '')
           const message = `第 ${stepIndex + 1} 步 ${step.type} 失败：${reason}${navigation}`
           if (error instanceof FileDownloadError) throw new FileDownloadError(message)
+          if (recoveryEnabled && dispatchedAction) throw new Error(`${message}；本节点已进入点击或上传的执行阶段，停止重试`)
           if (config.refreshOnRetry && isTransientPageError(error)) {
             if (dispatchedAction) throw new Error(`${message}；已尝试点击或上传，停止重试以避免重复提交`)
             if (!('ai' in step && step.ai?.enabled)) throw new RecoverablePageError(message)
@@ -1143,7 +1265,23 @@ async function liveStep(
         }
       }
       return { message: `已完成 ${config.steps.length} 个页面操作`, outputs: Object.keys(result).length > 0 ? result : undefined }
-    }, pageActionTimeoutMs)
+    }, pageActionTimeoutMs, allowRetry && !recoveryEnabled)
+  }
+  if (node.config.type === 'wait') {
+    const config = node.config
+    const configuredTimeout = recoveryEnabled ? Math.max(node.execution.timeoutMs, config.ms + 1_000) + PAGE_RECOVERY_MS : undefined
+    return runAttempt(async () => {
+      const selector = String(resolveExpression(selectorText(config.selector), context))
+      const mode = config.mode ?? (selector.trim() ? 'visible' : 'duration')
+      const startedAt = Date.now()
+      if (mode === 'duration') {
+        await driver.waitFor(config.ms, '')
+        return { message: `已等待 ${config.ms}ms` }
+      }
+      const target = requireText(selector, '等待元素选择器')
+      await withPageRecovery(target, mode, () => driver.waitForCondition?.(config.ms, target, mode) ?? driver.waitFor(config.ms, target, mode))
+      return { message: `元素已${mode === 'visible' ? '出现' : '消失'}：${displaySelector(selector)}（等待 ${Date.now() - startedAt}ms）` }
+    }, configuredTimeout, allowRetry && !recoveryEnabled)
   }
   return runAttempt(async (trace): Promise<StepResult> => {
     const config = node.config
@@ -1296,20 +1434,6 @@ async function liveStep(
       const result = config.transform === undefined ? text : transformExtractValue(text, config.transform)
       return { message: `抽取 ${displaySelector(selector)}${config.transform === undefined ? '' : '并完成转换'}`, outputs: { [config.outputName || 'text']: result } satisfies NodeOutputs }
     }
-    if (config.type === 'wait') {
-      const selector = String(resolveExpression(selectorText(config.selector), context))
-      const mode = config.mode ?? (selector.trim() ? 'visible' : 'duration')
-      const startedAt = Date.now()
-      if (mode === 'duration') await driver.waitFor(config.ms, '')
-      else {
-        const target = requireText(selector, '等待元素选择器')
-        if (driver.waitForCondition !== undefined) await driver.waitForCondition(config.ms, target, mode)
-        else await driver.waitFor(config.ms, target, mode)
-      }
-      const elapsed = Date.now() - startedAt
-      if (mode === 'duration') return { message: `已等待 ${config.ms}ms` }
-      return { message: `元素已${mode === 'visible' ? '出现' : '消失'}：${displaySelector(selector)}（等待 ${elapsed}ms）` }
-    }
     if (config.type === 'handoff') return { message: '通知节点已执行；Webhook 由服务端异步投递' }
     return { message: `${NODE_CATALOG[node.type].title}` }
   })
@@ -1427,7 +1551,9 @@ async function runBrowserGraph(
   }
   let latestState: RunState | undefined
   let latestWalkState: RunState | undefined
-  const publishedLogs: RunLogLine[] = []
+  const publishedLogs: RunLogLine[] = iteration === undefined && entry !== undefined ? [{
+    at: Date.now(), nodeId: entry.id, nodeName: entry.name, message: `执行流程「${graph.name}」v${graph.version}`,
+  }] : []
   let seenWalkLogs = 0
   const parallelOutputs = new Map<string, {name:string; value:JsonValue}>()
   const windowLoops: Record<string, WindowLoopProgress> = {}
@@ -1568,7 +1694,12 @@ async function runBrowserGraph(
         if (latestWalkState) publishProgress(latestWalkState, waiting === true)
       })
     } else {
-      result = await liveStep(node, driver, context, loops, iteration?.controller, afterWindowApproval)
+      result = await liveStep(node, driver, context, loops, messages => {
+        if (messages.length === 0) return
+        const at = Date.now()
+        publishedLogs.push(...messages.map(message => ({ at, nodeId: node.id, nodeName: node.name, message })))
+        if (latestWalkState) publishProgress(latestWalkState)
+      }, iteration?.controller, afterWindowApproval, options)
     }
     parallelOutputs.delete(node.id)
     if (hasLoop) {

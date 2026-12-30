@@ -8,14 +8,14 @@ import { workflowFiles } from './workflow-files.ts'
 import { capturePageFile } from './page-file-download.ts'
 import { typeRichContent } from './rich-input.ts'
 import { CURRENT_RETURN_FORM_SELECTOR, currentReturnSvgTarget, resolveCurrentReturnElement, resolveCurrentReturnSvg, waitForCurrentReturnElement, waitForCurrentReturnSvg } from './current-return-form.ts'
-import { pickedParentTail } from '@graph/picked-selector.ts'
+import { legacyPickedScope, PICKED_SCOPE_REGIONS, PICKED_SCOPE_ROOTS, pickedParentTail } from '@graph/picked-selector.ts'
 import { containerSelectorPath } from '@graph/container-selector.ts'
 import type { Browser, BrowserContext, Locator, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { ChatOpenAI } from '@langchain/openai'
 import { HumanMessage, SystemMessage } from '@langchain/core/messages'
 import { z } from 'zod'
-import type { AiElementExtractRequest, BrowserDriver, ListRowOperationRequest, ListRowOperationResult, OpenLoopWindow, VisionImageInput, VisionRecognitionDecision } from './browser-run.ts'
+import type { AiElementExtractRequest, BrowserDriver, ListRowOperationRequest, ListRowOperationResult, OpenLoopWindow, PreparedPageClick, VisionImageInput, VisionRecognitionDecision } from './browser-run.ts'
 import { ApiResponseError } from './api-response-error.ts'
 import { downloadUploadFile } from './file-download.ts'
 import { safeErrorMessage } from './error-message.ts'
@@ -99,6 +99,8 @@ export interface ElementFingerprint {
   readonly css: string
   /** Exact parent DOM scope captured at pick time for text-exact replay. */
   readonly parentPath?: string
+  readonly semanticScope?: string
+  readonly accessibleName?: string
   readonly tag: string
   readonly text: string
   readonly role: string
@@ -264,6 +266,8 @@ function parseElementFingerprint(selector: string): ElementFingerprint | undefin
       version: 1,
       css: value.css,
       parentPath: typeof value.parentPath === 'string' ? value.parentPath : undefined,
+      semanticScope: typeof value.semanticScope === 'string' ? value.semanticScope.trim() || undefined : undefined,
+      accessibleName: typeof value.accessibleName === 'string' ? value.accessibleName.trim() || undefined : undefined,
       tag: value.tag,
       text: typeof value.text === 'string' ? value.text : '',
       role: typeof value.role === 'string' ? value.role : '',
@@ -484,24 +488,67 @@ function isDropdownPopupParentPath(parentPath: string): boolean {
   return /(?:arco-(?:tree-)?select-popup|arco-trigger-popup|ant-select-dropdown|el-select-dropdown|\[role=["']?(?:listbox|menu)["']?\])/i.test(parentPath)
 }
 
-/** Only relax a picked portal root, never a deliberate inner form/section scope. */
-function isIndexedArcoDrawerRoot(parentPath: string): boolean {
-  return /^html\s*>\s*body(?::nth-of-type\(1\))?\s*>\s*div\.arco-drawer-wrapper(?::nth-of-type\(\d+\))?$/.test(parentPath.trim())
+const SCOPED_ROLES = ['button', 'link', 'textbox', 'combobox', 'checkbox', 'radio'] as const
+const SCOPED_ATTRIBUTES = ['id', 'data-testid', 'data-field', 'data-action', 'name', 'aria-label', 'placeholder'] as const
+
+function scopedPickedTarget(selector: string): { scope: string; text: string; originalParent?: string; fingerprint?: ElementFingerprint } | undefined {
+  const readable = parseReadableScopedTextSelector(selector)
+  if (readable) {
+    // Preserve explicitly indexed same-name options and the existing dropdown logic.
+    if (readable.textIndex !== undefined || isDropdownPopupParentPath(readable.parentPath)) return undefined
+    const scope = legacyPickedScope(readable.parentPath)
+    return scope ? { scope, text: readable.text, originalParent: readable.parentPath } : undefined
+  }
+  const fingerprint = parseElementFingerprint(selector)
+  if (!fingerprint || fingerprintLooksLikeTreeOption(fingerprint)) return undefined
+  const scope = fingerprint.semanticScope ?? (fingerprint.text && fingerprint.textIndex === undefined ? legacyPickedScope(fingerprint.parentPath) : undefined)
+  return scope ? { scope, text: fingerprint.text, originalParent: fingerprint.parentPath, fingerprint } : undefined
 }
 
-async function resolveReadableDrawerTextLocator(page: Pick<Page, 'locator'>, readable: ReadableScopedTextSelector, timeoutMs: number): Promise<Locator> {
-  const drawers = page.locator('.arco-drawer-wrapper:visible')
-  const matches = drawers.getByText(readable.text, { exact: true }).visible()
-  // Do not trust an occurrence index captured in a different drawer instance.
-  const target = matches.first()
-  try {
-    await target.waitFor({ state: 'visible', timeout: Math.max(1, timeoutMs) })
-  } catch (error) {
-    throw new Error(`等待抽屉内可见文本「${readable.text}」超时：当前可见抽屉 ${await drawers.count()} 个。原拾取路径 ${readable.parentPath} 的序号可能已变化，也可能尚未打开目标抽屉`, { cause: error })
+function scopedPickedMatches(page: Pick<Page, 'locator'>, target: NonNullable<ReturnType<typeof scopedPickedTarget>>, visible: boolean): { scope: Locator; matches: Locator } {
+  const scope = visible ? page.locator(target.scope).visible() : page.locator(target.scope)
+  const fingerprint = target.fingerprint
+  const role = SCOPED_ROLES.find(item => item === fingerprint?.role)
+  const name = fingerprint?.accessibleName || (role === 'button' || role === 'link' ? fingerprint?.attributes['aria-label'] || target.text : '')
+  const tag = /^[a-z][\w-]*$/.test(fingerprint?.tag ?? '') ? fingerprint!.tag : '*'
+  const attribute = SCOPED_ATTRIBUTES.find(key => {
+    const value = fingerprint?.attributes[key]
+    return value && typeof value === 'string' && (key !== 'id' || isStableElementId(value))
+  })
+  const byAttribute = attribute ? scope.locator(`${tag}[${attribute}=${JSON.stringify(fingerprint!.attributes[attribute])}]`) : undefined
+  const matches = role && name
+    ? scope.getByRole(role, { name, exact: true, includeHidden: !visible })
+    : target.text
+      ? (tag === '*' ? scope.getByText(target.text, { exact: true }) : scope.locator(tag).filter({ hasText: exactTextPattern(target.text) }))
+      : byAttribute
+  if (!matches) throw new Error(`拾取的范围「${target.scope}」缺少可验证的元素身份`)
+  // These identifiers still apply when a role and accessible name are available.
+  const identified = byAttribute && matches !== byAttribute ? matches.and(byAttribute) : matches
+  return { scope, matches: visible ? identified.visible() : identified }
+}
+
+async function waitForScopedPickedTarget(
+  page: Pick<Page, 'locator'>, target: NonNullable<ReturnType<typeof scopedPickedTarget>>, state: 'visible' | 'hidden' | 'attached', timeoutMs: number,
+  reportLocator?: (locator: string) => void,
+): Promise<Locator> {
+  const { scope, matches } = scopedPickedMatches(page, target, state !== 'attached')
+  reportLocator?.(matches.toString())
+  const assertUnique = async (): Promise<void> => {
+    const count = await matches.count()
+    const scopeCount = await scope.count()
+    if (count > 1 || (count === 1 && scopeCount > 1)) {
+      throw new Error(`元素定位存在歧义：范围「${target.scope}」有 ${scopeCount} 个容器，匹配到 ${count} 个元素，无法确定目标`)
+    }
   }
-  const count = await matches.count()
-  if (count !== 1) throw new Error(`当前可见抽屉内精确文本「${readable.text}」匹配到 ${count} 个元素，无法确定目标，请在具体表单或按钮范围内重新拾取`)
-  return target
+  if (state === 'hidden') await assertUnique()
+  try { await matches.first().waitFor({ state, timeout: Math.max(1, timeoutMs) }) }
+  catch (error) {
+    if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error
+    const original = target.originalParent ? `，原父级路径命中 ${await page.locator(target.originalParent).count()} 个容器` : ''
+    throw new Error(`等待拾取元素${state === 'hidden' ? '消失' : '出现'}超时：范围「${target.scope}」命中 ${await scope.count()} 个容器，目标命中 ${await matches.count()} 个${original}`, { cause: error })
+  }
+  await assertUnique()
+  return matches
 }
 
 /** Text can appear twice inside one selectable tree/option row. Count logical
@@ -616,17 +663,18 @@ async function waitForContainerLocator(page: Page, path: string, state: 'visible
   throw new Error(`等待容器${state === 'visible' ? '出现' : '消失'}超时（${timeoutMs}ms）：仅匹配完整路径「${path}」，未扩大范围`)
 }
 
-async function resolveTargetLocator(page: Page, selector: string, timeoutMs: number, requireVisible = true): Promise<Locator> {
+async function resolveTargetLocator(page: Page, selector: string, timeoutMs: number, requireVisible = true, reportLocator?: (locator: string) => void): Promise<Locator> {
   const container = containerSelectorPath(selector)
   if (container !== undefined) return resolveContainerLocator(page, container, timeoutMs, requireVisible)
   const currentReturnTarget = currentReturnSvgTarget(selector)
   if (currentReturnTarget !== undefined) return resolveCurrentReturnSvg(page, currentReturnTarget, timeoutMs, requireVisible)
   const currentReturnPicked = currentReturnPickedLocator(page, selector)
   if (currentReturnPicked !== undefined) return resolveCurrentReturnElement(page, currentReturnPicked, timeoutMs, requireVisible)
+  const scoped = scopedPickedTarget(selector)
+  if (scoped) return waitForScopedPickedTarget(page, scoped, requireVisible ? 'visible' : 'attached', timeoutMs, reportLocator)
   const readable = parseReadableScopedTextSelector(selector)
   if (readable !== undefined) {
     if (isDropdownPopupParentPath(readable.parentPath)) return resolveReadablePopupTextLocator(page, readable, timeoutMs)
-    if (requireVisible && isIndexedArcoDrawerRoot(readable.parentPath)) return resolveReadableDrawerTextLocator(page, readable, timeoutMs)
     let parent: Locator
     try {
       parent = page.locator(readable.parentPath)
@@ -720,6 +768,8 @@ export async function waitForPickedSelector(
   if (currentReturnTarget !== undefined) return waitForCurrentReturnSvg(page as Page, currentReturnTarget, state, timeout)
   const currentReturnPicked = currentReturnPickedLocator(page as Page, selector)
   if (currentReturnPicked !== undefined) return waitForCurrentReturnElement(page as Page, currentReturnPicked, state, timeout)
+  const scoped = scopedPickedTarget(selector)
+  if (scoped) { await waitForScopedPickedTarget(page, scoped, state, timeout); return }
   const readable = parseReadableScopedTextSelector(selector)
   if (readable !== undefined) {
     if (state === 'visible' && isDropdownPopupParentPath(readable.parentPath)) {
@@ -744,14 +794,25 @@ export async function waitForPickedSelector(
   await page.locator(selector).first().waitFor({ state, timeout })
 }
 
-/** Standalone wait nodes never relax a picked parent or search another form. */
-export async function waitForConditionSelector(page: Page, selector: string, state: 'visible' | 'hidden', timeoutMs: number): Promise<void> {
+/** Standalone waits preserve the picked container and never search another form. */
+export async function waitForConditionSelector(page: Page, selector: string, state: 'visible' | 'hidden', timeoutMs: number, reportLocator?: (locator: string) => void): Promise<void> {
   const container = containerSelectorPath(selector)
-  if (container !== undefined) return waitForContainerLocator(page, container, state, timeoutMs)
+  if (container !== undefined) {
+    reportLocator?.(container.startsWith(CURRENT_RETURN_FORM_SELECTOR) ? `当前退货单内的容器 ${container}` : page.locator(container).visible().toString())
+    return waitForContainerLocator(page, container, state, timeoutMs)
+  }
   const currentReturnTarget = currentReturnSvgTarget(selector)
-  if (currentReturnTarget !== undefined) return waitForCurrentReturnSvg(page, currentReturnTarget, state, timeoutMs)
+  if (currentReturnTarget !== undefined) {
+    reportLocator?.(`当前退货单内的 SVG ${currentReturnTarget}`)
+    return waitForCurrentReturnSvg(page, currentReturnTarget, state, timeoutMs)
+  }
   const currentReturnPicked = currentReturnPickedLocator(page, selector)
-  if (currentReturnPicked !== undefined) return waitForCurrentReturnElement(page, currentReturnPicked, state, timeoutMs)
+  if (currentReturnPicked !== undefined) {
+    if (reportLocator) reportLocator(`当前退货单内 ${currentReturnPicked(page.locator(CURRENT_RETURN_FORM_SELECTOR)).visible().toString()}`)
+    return waitForCurrentReturnElement(page, currentReturnPicked, state, timeoutMs)
+  }
+  const scoped = scopedPickedTarget(selector)
+  if (scoped) { await waitForScopedPickedTarget(page, scoped, state, timeoutMs, reportLocator); return }
   const timeout = Math.max(1, timeoutMs)
   const deadline = Date.now() + timeout
   const readable = parseReadableScopedTextSelector(selector)
@@ -774,8 +835,14 @@ export async function waitForConditionSelector(page: Page, selector: string, sta
     matches = page.getByText(text, { exact: true })
   } else matches = page.locator(selector)
 
+  const visible = matches.visible()
+  const indexed = readable?.textIndex
+  if (reportLocator) {
+    const scopedTarget = indexed === undefined ? visible : visible.nth(indexed)
+    const fingerprintRules = identity ? `，按拾取指纹校验${identity.text ? `精确文本 ${JSON.stringify(identity.text)}` : '结构'}` : ''
+    reportLocator(`${scopedTarget.toString()}${fingerprintRules}`)
+  }
   do {
-    const visible = matches.visible()
     const indices = identity === undefined
       ? Array.from({ length: await visible.count() }, (_, index) => index)
       : await visible.evaluateAll((elements, identity) => {
@@ -818,7 +885,6 @@ export async function waitForConditionSelector(page: Page, selector: string, sta
         }
         return candidates.map(item => item.index)
       }, identity)
-    const indexed = readable?.textIndex
     if (indices.length > 1 && indexed === undefined) {
       throw new Error(`等待节点元素定位存在歧义：${parentPath ? `完整父级 DOM「${parentPath}」内` : '当前选择器'}仍匹配到 ${indices.length} 个可见元素；未扩大定位范围，请重新拾取具体目标`)
     }
@@ -1386,6 +1452,93 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
     responseBuffer.push({ url: response.url(), method: response.request().method().toUpperCase(), status: response.status(), response })
     if (responseBuffer.length > 200) responseBuffer.shift()
   })
+  const checkPage = (url: string): void => {
+    if (!url || page.isClosed() || page.url() !== url) throw new Error('浏览器页面已经变化，无法继续当前操作')
+  }
+  const waitAfterClick = (beforeUrl: string): Promise<void> => Promise.race([
+    page.waitForURL(url => url.toString() !== beforeUrl, { timeout: 2500 }).catch(() => undefined),
+    page.waitForTimeout(180),
+  ])
+  const prepareClick = async (target: Locator, pageUrl: string, timeoutMs: number, preparationSignal?: AbortSignal, clickTimeoutMs = timeoutMs): Promise<PreparedPageClick> => {
+    preparationSignal?.throwIfAborted()
+    checkPage(pageUrl)
+    const deadline = Date.now() + timeoutMs
+    const handle = await target.elementHandle({ timeout: timeoutMs })
+    try {
+      await handle.click({ trial: true, timeout: Math.max(1, deadline - Date.now()) })
+      preparationSignal?.throwIfAborted()
+    } catch (error) {
+      await handle.dispose().catch(() => undefined)
+      throw error
+    }
+    return async actionSignal => {
+      try {
+        actionSignal?.throwIfAborted()
+        checkPage(pageUrl)
+        const clickDeadline = Date.now() + clickTimeoutMs
+        if (!await target.evaluate((current, prepared) => current === prepared, handle, { timeout: Math.min(clickTimeoutMs, 500) })) {
+          throw new Error('已确认的点击目标发生变化')
+        }
+        actionSignal?.throwIfAborted()
+        checkPage(pageUrl)
+        await handle.click({ timeout: Math.max(1, clickDeadline - Date.now()) })
+        await waitAfterClick(pageUrl)
+      } finally {
+        await handle.dispose().catch(() => undefined)
+      }
+    }
+  }
+  const preparePageClick = async (selector: string, timeoutMs: number, preparationSignal?: AbortSignal, reportLocator?: (locator: string) => void): Promise<PreparedPageClick> => {
+    const pageUrl = page.url()
+    const deadline = Date.now() + timeoutMs
+    let target: Locator
+    if (parseReadableScopedTextSelector(selector) || parseElementFingerprint(selector) || containerSelectorPath(selector) || currentReturnSvgTarget(selector) || currentReturnPickedLocator(page, selector)) {
+      target = await resolveTargetLocator(page, selector, timeoutMs)
+    } else if (shouldClickByExactVisibleText(selector)) {
+      target = page.getByText(selector.trim().slice('text-exact:'.length), { exact: true }).visible()
+    } else {
+      target = page.locator(selector).visible()
+    }
+    reportLocator?.(target.toString())
+    return prepareClick(target, pageUrl, Math.max(1, deadline - Date.now()), preparationSignal, timeoutMs)
+  }
+  const recoverPageTarget: NonNullable<BrowserDriver['recoverPageTarget']> = async (request, llm, recoverySignal, report) => {
+    recoverySignal.throwIfAborted()
+    checkPage(request.pageUrl)
+    const picked = parseReadableScopedTextSelector(request.selector) ?? parseElementFingerprint(request.selector)
+    const scope = picked?.parentPath && picked.textIndex === undefined ? page.locator(picked.parentPath) : undefined
+    let alternative: Locator | undefined
+    if (request.target !== 'hidden' && picked?.text && scope && await scope.count() === 1) {
+      let candidate = scope.getByText(picked.text, { exact: true }).visible()
+      if ('tag' in picked && picked.tag) candidate = candidate.and(page.locator(picked.tag))
+      if (await candidate.count() === 1) alternative = candidate
+    }
+    const loading = await page.locator('[aria-busy="true"], [role="progressbar"], .arco-spin-loading, .ant-spin-spinning').visible().count()
+    recoverySignal.throwIfAborted()
+    const proposal = await generateAgent(
+      `失败类型：${request.failure}。目标动作：${request.target}。可见加载标记：${loading} 个。原容器内有唯一精确匹配：${Boolean(alternative)}。`,
+      '为当前失败的网页步骤选择一次恢复动作。retry 表示继续等待并重跑原目标，scoped 表示使用已验证的原容器内唯一精确匹配，stop 表示交人工处理。scoped 仅在存在唯一精确匹配时可选。定位有歧义且无唯一匹配时选 stop，页面可能仍在加载时可选 retry。选择动作，不生成选择器、网址或代码。',
+      [{ name: 'action', valueType: 'string', description: '只能是 retry、scoped 或 stop' }],
+      llm, { signal: recoverySignal, label: 'AI 页面修正' },
+    )
+    recoverySignal.throwIfAborted()
+    checkPage(request.pageUrl)
+    const timeoutMs = 4_000
+    if (proposal.action === 'scoped' && scope && alternative && await scope.count() === 1 && await alternative.count() === 1) {
+      report(`修正后实际定位（原容器内的唯一匹配）：${alternative.toString()}`)
+      if (request.target === 'click') return prepareClick(alternative, request.pageUrl, timeoutMs, recoverySignal)
+      await alternative.waitFor({ state: 'visible', timeout: timeoutMs })
+      if (await scope.count() !== 1 || await alternative.count() !== 1) throw new Error('修正后的等待目标发生变化')
+    } else if (proposal.action === 'retry' && request.failure !== 'ambiguous') {
+      const reportLocator = (locator: string): void => report(`修正后实际定位（沿用原选择器，重新等待）：${locator}`)
+      if (request.target === 'click') return preparePageClick(request.selector, timeoutMs, recoverySignal, reportLocator)
+      await waitForConditionSelector(page, request.selector, request.target, timeoutMs, reportLocator)
+    } else {
+      throw new Error('AI 未找到可确认的恢复方案，请检查当前页面')
+    }
+    recoverySignal.throwIfAborted()
+    checkPage(request.pageUrl)
+  }
   const typeIntoLocator = async (target: Locator, text: string, timeoutMs: number, inputMode: 'replace' | 'append'): Promise<void> => {
     if (inputMode === 'append') {
       const caretPositioned = await target.evaluate(element => {
@@ -1738,6 +1891,8 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
     generateCondition,
     generateSwitch,
     recognizeImage,
+    preparePageClick,
+    recoverPageTarget,
     operateListRows,
     async waitForPageSettled(timeoutMs = 8_000): Promise<boolean> {
       const deadline = Date.now() + Math.max(400, timeoutMs)
@@ -1759,21 +1914,16 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
       }
       return false
     },
-    async click(selector: string, timeoutMs = 30_000): Promise<void> {
+    async click(selector: string, timeoutMs = 30_000, reportLocator?: (locator: string) => void): Promise<void> {
       const beforeUrl = page.url()
       const deadline = Date.now() + Math.max(1, timeoutMs)
       if (shouldClickByExactVisibleText(selector)) {
         const text = selector.trim().slice('text-exact:'.length)
         await clickExactVisibleText(page, text, Math.min(timeoutMs, 8_000))
       } else {
-        await clickResolvedLocator(await resolveTargetLocator(page, selector, timeoutMs), Math.max(1, deadline - Date.now()))
+        await clickResolvedLocator(await resolveTargetLocator(page, selector, timeoutMs, true, reportLocator), Math.max(1, deadline - Date.now()))
       }
-      // 不等待 loadState：站点若持续加载，Playwright 默认的 load 等待会卡满 30 秒。
-      // 只给 URL 跳转或 SPA 路由一个短暂机会，其余情况直接继续。
-      await Promise.race([
-        page.waitForURL(url => url.toString() !== beforeUrl, { timeout: 2500 }).catch(() => undefined),
-        page.waitForTimeout(180),
-      ])
+      await waitAfterClick(beforeUrl)
     },
     async waitUntilEnabled(selector: string, timeoutMs = 30_000): Promise<void> {
       const deadline = Date.now() + Math.max(1, timeoutMs)
@@ -1985,6 +2135,10 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
         await waitForPickedSelector(page, selector, state, ms)
         return
       }
+      if (scopedPickedTarget(selector)) {
+        await waitForPickedSelector(page, selector, state, ms)
+        return
+      }
       const fingerprint = parseElementFingerprint(selector)
       if (fingerprint !== undefined) {
         if (state === 'visible') {
@@ -2066,7 +2220,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     }
   let validationMessage = ''
   while (true) {
-    const picked = await page.evaluate(({ pickMode, validationMessage }) => new Promise<PickedElement>((resolve, reject) => {
+    const picked = await page.evaluate(({ pickMode, validationMessage, scopeRoots, scopeRegions, scopedRoles, scopedAttributes }) => new Promise<PickedElement>((resolve, reject) => {
     const fingerprintPrefix = 'rpa-fingerprint:'
     const panel = document.createElement('div')
     panel.id = '__rpa_picker_panel__'
@@ -2212,6 +2366,48 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       }
       return element.parentElement
     }
+    const semanticScopeFor = (element: Element): string | undefined => {
+      if (element.closest('[id^="returnItemForm_RT"]') || dropdownOverlay(element)) return undefined
+      const anchorFor = (target: Element): string[] => {
+        const tag = target.tagName.toLowerCase()
+        const anchors: string[] = []
+        if (stableId(target.id)) anchors.push(`#${CSS.escape(target.id)}`)
+        for (const attribute of ['data-testid', 'data-field', 'data-key', 'data-row-key', 'aria-label']) {
+          const value = target.getAttribute(attribute)
+          if (value?.trim() && !/\d{6,}/.test(value)) anchors.push(`${tag}[${attribute}="${cssString(value)}"]`)
+        }
+        return anchors
+      }
+      const identifies = (candidate: string, target: Element): boolean => {
+        const matches = Array.from(document.querySelectorAll(candidate)).filter(item => item.getClientRects().length > 0 && getComputedStyle(item).visibility === 'visible')
+        return matches.length === 1 && matches[0] === target
+      }
+      let root: { element: Element; selector: string } | undefined
+      let region: { element: Element; selector: string } | undefined
+      for (let parent = element.parentElement; parent !== null && parent !== document.body; parent = parent.parentElement) {
+        const anchored = anchorFor(parent).find(candidate => identifies(candidate, parent!))
+        if (anchored) {
+          if (region) {
+            const scoped = `${anchored} ${region.selector}`
+            if (identifies(scoped, region.element)) return scoped
+          }
+          return anchored
+        }
+        if (parent.matches('tr, li, [role="row"], [role="listitem"]')) return undefined
+        const section = scopeRegions.find(candidate => parent!.matches(candidate))
+        if (!region && section) region = { element: parent, selector: section }
+        const boundary = scopeRoots.find(candidate => parent!.matches(candidate))
+        if (!root && boundary) root = { element: parent, selector: boundary }
+        if (root && (root.element !== region?.element)) break
+      }
+      if (root && region && root.element.contains(region.element)) {
+        const scoped = `${root.selector} ${region.selector}`
+        if (identifies(scoped, region.element)) return scoped
+        return undefined
+      }
+      const scope = region ?? root
+      return scope ? (identifies(scope.selector, scope.element) ? scope.selector : undefined) : undefined
+    }
     const selector = (element: Element): string => {
       const html = element as HTMLElement
       if (element.closest('[id^="returnItemForm_RT"]') !== null) return structuralSelector(element)
@@ -2336,7 +2532,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       // hash-independent CSS Modules fragment over text-fingerprint recovery.
       if (pickMode !== 'text' && element.namespaceURI === 'http://www.w3.org/2000/svg') return svgAttributeSelector(element)
       const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim().slice(0, 300)
-      const attributeNames = ['id', 'data-testid', 'data-id', 'data-key', 'data-row-key', 'data-action', 'name', 'aria-label', 'placeholder', 'title', 'autocomplete', 'type']
+      const attributeNames = ['id', 'data-testid', 'data-field', 'data-id', 'data-key', 'data-row-key', 'data-action', 'name', 'aria-label', 'placeholder', 'title', 'autocomplete', 'type']
       const attributes = (target: Element): Record<string, string> => Object.fromEntries(attributeNames.flatMap(name => {
         const value = target.getAttribute(name)
         return value === null || value === '' || /\d{6,}/.test(value) || (name === 'id' && !stableId(value)) ? [] : [[name, value]]
@@ -2354,7 +2550,11 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
         if (tag === 'a' && target.hasAttribute('href')) return 'link'
         if (tag === 'select') return 'combobox'
         if (tag === 'textarea') return 'textbox'
-        if (tag === 'input') return ['button', 'submit', 'reset'].includes(target.getAttribute('type') ?? 'text') ? 'button' : 'textbox'
+        if (tag === 'input') {
+          const type = target.getAttribute('type') ?? 'text'
+          if (type === 'checkbox' || type === 'radio') return type
+          return ['button', 'submit', 'reset'].includes(type) ? 'button' : 'textbox'
+        }
         return ''
       }
       const contexts: ElementFingerprintContext[] = []
@@ -2374,7 +2574,8 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
         if (contexts.length >= 6) break
       }
       const html = element as HTMLElement
-      if (pickMode !== 'text' && html.closest('[id^="returnItemForm_RT"]') === null && stableId(html.id)) {
+      const candidateScope = semanticScopeFor(element)
+      if (candidateScope === undefined && pickMode !== 'text' && html.closest('[id^="returnItemForm_RT"]') === null && stableId(html.id)) {
         const idSelector = unique(`#${CSS.escape(html.id)}`)
         if (idSelector !== undefined) return idSelector
       }
@@ -2385,6 +2586,13 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
         if (key !== null && key !== '' && !/\d{6,}/.test(key) && attrs['data-key'] === undefined) attrs['data-key'] = key
       }
       const text = normalize(html.innerText || element.textContent || '')
+      const role = semanticRole(element)
+      const labelledBy = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/).map(id => document.getElementById(id)?.textContent ?? '').join(' ')
+      const labels = Array.from((element as HTMLInputElement).labels ?? []).map(label => label.textContent ?? '').join(' ')
+      const accessibleName = scopedRoles.some(item => item === role)
+        ? normalize(labelledBy.trim() || element.getAttribute('aria-label') || labels.trim() || (role === 'button' || role === 'link' ? text || (element instanceof HTMLInputElement ? element.value : '') : ''))
+        : ''
+      const semanticScope = accessibleName || text || scopedAttributes.some(name => attrs[name]) ? candidateScope : undefined
       const tree = element.closest('.arco-tree, [role="tree"]')
       let textIndex: number | undefined
       if (tree !== null && text !== '') {
@@ -2398,9 +2606,11 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
         version: 1,
         css: selector(element),
         parentPath: scope === null ? undefined : structuralSelector(scope),
+        semanticScope,
+        accessibleName: semanticScope && accessibleName ? accessibleName : undefined,
         tag: element.tagName.toLowerCase(),
         text,
-        role: semanticRole(element),
+        role,
         attributes: attrs,
         classes: Array.from(element.classList).filter(stableClass).slice(0, 5),
         context: contexts[0],
@@ -2419,20 +2629,21 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       const text = ((element as HTMLElement).innerText || element.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24)
       return `${tag}${id}${rolePart}${text === '' ? '' : ` “${text}${text.length >= 24 ? '…' : ''}”`}`
     }
-    const fingerprintPreview = (element: Element): string => {
-      const value = fingerprint(element)
-      if (!value.startsWith('text-exact:rpa-context:') && !value.startsWith(fingerprintPrefix)) return value
+    const fingerprintPreview = (value: string): { label: string; copy: string } => {
+      if (!value.startsWith('text-exact:rpa-context:') && !value.startsWith(fingerprintPrefix)) return { label: value, copy: value }
       const prefix = value.startsWith('text-exact:rpa-context:') ? 'text-exact:rpa-context:' : fingerprintPrefix
       try {
         const payload = JSON.parse(decodeURIComponent(value.slice(prefix.length))) as ElementFingerprint
+        if (payload.semanticScope) return { label: `${payload.accessibleName || payload.text || payload.tag} · 范围:${payload.semanticScope}`, copy: value }
         if (payload.text !== '') {
           const index = typeof payload.textIndex === 'number' && payload.textIndex > 0 ? ` · 第${payload.textIndex + 1}个同名` : ''
           const parent = payload.parentPath ? ` · 父级:${payload.parentPath}` : ''
-          return `text-exact:${payload.text}${index}${parent}`
+          const label = `text-exact:${payload.text}${index}${parent}`
+          return { label, copy: label }
         }
-        return payload.css
+        return { label: payload.css, copy: payload.css }
       } catch {
-        return value
+        return { label: value, copy: value }
       }
     }
     const optionLocator = (element: Element): string => {
@@ -2693,7 +2904,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
       const optionRoot = overlay === null ? null : target.closest('option,[role="option"],[role="menuitem"],[role="treeitem"],[data-select-option]')
       const row = target.closest('[data-rpa-picker-list-row="true"]')
       const scope = pickerScope(target)
-      selectedCopySelector = pickMode === 'container'
+      const rule = pickMode === 'container'
         ? `container:${structuralSelector(target)}`
         : pickMode === 'list-container'
         ? listContainerSelector(target)
@@ -2701,8 +2912,10 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
         ? rowRule(target, scope).selector
         : pickMode === 'row-element' && row !== null
           ? rowElementRule(optionRoot ?? target, row).selector
-          : fingerprintPreview(optionRoot ?? target)
-      code.textContent = selectedCopySelector
+          : undefined
+      const preview = rule === undefined ? fingerprintPreview(fingerprint(optionRoot ?? target)) : { label: rule, copy: rule }
+      selectedCopySelector = preview.copy
+      code.textContent = preview.label
       copy.disabled = false
       confirm.disabled = false
       showContainerSelection()
@@ -2783,7 +2996,7 @@ async function pickElement(page: Page, url?: string, mode: ElementPickMode = 'el
     }, { once: true })
     cancel.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); finish(() => ({ tagName: '', text: '', id: '', className: '', ariaLabel: '', role: '', placeholder: '', selector: '', url: location.href, title: document.title })) }, { once: true })
     document.addEventListener('mouseover', over, true); document.addEventListener('mouseout', out, true); document.addEventListener('pointerdown', click, true); document.addEventListener('mousedown', click, true); document.addEventListener('click', click, true)
-    }), { pickMode: mode, validationMessage })
+    }), { pickMode: mode, validationMessage, scopeRoots: PICKED_SCOPE_ROOTS, scopeRegions: PICKED_SCOPE_REGIONS, scopedRoles: SCOPED_ROLES, scopedAttributes: SCOPED_ATTRIBUTES })
     if (picked.selector === '') return picked
     if (mode === 'list-container' || mode === 'list-row' || mode === 'row-element') return picked
     try {

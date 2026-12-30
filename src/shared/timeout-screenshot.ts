@@ -8,7 +8,7 @@ export function isTimeoutScreenshotName(value: unknown): value is string {
 export function timeoutScreenshotInLog(message: string) {
   const marker = '；页面截图：'
   const offset = message.lastIndexOf(marker)
-  if (offset < 0 || !message.includes('次超时诊断：')) return undefined
+  if (offset < 0 || !/次(?:超时|等待失败| AI 修正)诊断：/.test(message.slice(0, offset))) return undefined
   const path = message.slice(offset + marker.length).trim()
   const name = path.split(/[\\/]/).at(-1)
   return isTimeoutScreenshotName(name) ? { name, text: message.slice(0, offset) } : undefined

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isPickedDropdownOption, looksLikeDropdownTrigger, pickedSelectorsTargetSameElement, shouldInsertDropdownTrigger, shouldInsertPickedDropdownSteps } from './picked-selector.ts'
+import { isPickedDropdownOption, legacyPickedScope, looksLikeDropdownTrigger, pickedSelectorsTargetSameElement, shouldInsertDropdownTrigger, shouldInsertPickedDropdownSteps } from './picked-selector.ts'
 
 function fingerprint(text: string, css = '#status', role = 'combobox'): string {
   return `text-exact:rpa-context:${encodeURIComponent(JSON.stringify({ version: 1, tag: 'div', role, css, parentPath: '#form', text }))}`
@@ -54,4 +54,11 @@ it('extracts only the last picked path segment while preserving its position', a
   const { pickedParentTail } = await import('./picked-selector.ts')
   expect(pickedParentTail('html > body:nth-of-type(1) > div.arco-tree-select-popup > div.arco-tree-node.arco-tree-node-is-leaf:nth-of-type(13)')).toBe('div.arco-tree-node.arco-tree-node-is-leaf:nth-of-type(13)')
   expect(pickedParentTail('html > div[data-label="a>b"]:has(span > b)')).toBe('div[data-label="a>b"]:has(span > b)')
+})
+
+it('infers the semantic boundary of generated portal paths without widening explicit fields', () => {
+  const drawer = 'html > body:nth-of-type(1) > div.arco-drawer-wrapper:nth-of-type(4)'
+  expect(legacyPickedScope(`${drawer} > div.arco-drawer:nth-of-type(2) > div.arco-drawer-footer:nth-of-type(3) > div.arco-space-item:nth-of-type(2)`)).toBe('.arco-drawer-wrapper .arco-drawer-footer')
+  expect(legacyPickedScope(`${drawer} > div.arco-drawer-content:nth-of-type(2) > div.order-field:nth-of-type(2)`)).toBeUndefined()
+  expect(legacyPickedScope('#specific-order > div.arco-drawer-footer:nth-of-type(2)')).toBeUndefined()
 })

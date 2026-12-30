@@ -207,24 +207,15 @@ type WorkflowRevision = { version: number; stage: string; graph: WorkflowGraph }
 
 const publishedRevisionCache = new Map<string, WorkflowRevision>()
 const publishedRevisionInflight = new Map<string, Promise<WorkflowRevision>>()
-let llmConfigCache: { baseUrl: string; token: string; items: WorkflowLlmConfig[] } | undefined
-let llmConfigInflight: Promise<WorkflowLlmConfig[]> | undefined
 
 function revisionCacheKey(baseUrl: string, id: string, version: number): string {
   return `${baseUrl}\0${id}\0${version}`
 }
 
-/** Drop cached revisions and AI configs after logout or session expiry. */
+/** Drop cached revisions after logout or session expiry. */
 export function clearWorkflowApiCache(): void {
   publishedRevisionCache.clear()
   publishedRevisionInflight.clear()
-  llmConfigCache = undefined
-  llmConfigInflight = undefined
-}
-
-function clearLlmConfigCache(): void {
-  llmConfigCache = undefined
-  llmConfigInflight = undefined
 }
 
 async function request<T>(baseUrl: string, resource: 'workflows' | 'workspaces' | 'llm-configs' | 'lists' | 'executions' | 'approvals' | 'webhooks' | 'schedules' | 'dashboard', path: string, init?: RequestInit): Promise<T> {
@@ -268,24 +259,7 @@ export function getDashboardSummary(baseUrl: string, workspaceId: string, from: 
 
 /** The editor loads model metadata through the same authenticated client as other business APIs. */
 export async function loadServiceLlmConfigs(baseUrl = RPA_SERVICE_URL): Promise<WorkflowLlmConfig[]> {
-  const token = authToken()
-  if (token && llmConfigCache?.baseUrl === baseUrl && llmConfigCache.token === token) return llmConfigCache.items
-  if (llmConfigInflight !== undefined) return llmConfigInflight
-  llmConfigInflight = (async () => {
-    const items: WorkflowLlmConfig[] = []
-    let page = 1
-    while (true) {
-      const result = await request<{ items: WorkflowLlmConfig[]; total: number }>(baseUrl, 'llm-configs', `?page=${page}&pageSize=100&sort=updatedAt&order=desc`)
-      items.push(...result.items)
-      if (items.length >= result.total || result.items.length === 0) {
-        const currentToken = authToken()
-        if (currentToken) llmConfigCache = { baseUrl, token: currentToken, items }
-        return items
-      }
-      page += 1
-    }
-  })().finally(() => { llmConfigInflight = undefined })
-  return llmConfigInflight
+  return (await listLlmConfigs(baseUrl)).items
 }
 
 export function listWorkspaces(baseUrl: string): Promise<{ items: WorkspaceItem[] }> {
@@ -480,30 +454,24 @@ export async function listLlmConfigs(baseUrl: string): Promise<{ items: LlmConfi
   const items: LlmConfigItem[] = []
   let page = 1
   while (true) {
-    const result = await request<{ items: LlmConfigItem[]; total: number; page: number; pageSize: number }>(baseUrl, 'llm-configs', `?page=${page}&pageSize=100&sort=updatedAt&order=desc`)
+    const result = await request<{ items: LlmConfigItem[]; total: number; page: number; pageSize: number }>(baseUrl, 'llm-configs', `?page=${page}&pageSize=100&sort=updatedAt&order=desc`, { cache: 'no-store' })
     items.push(...result.items)
     if (items.length >= result.total || result.items.length === 0) return { ...result, items }
     page += 1
   }
 }
 
-export async function createLlmConfig(baseUrl: string, config: WorkflowLlmConfig): Promise<LlmConfigItem> {
-  const created = await request<LlmConfigItem>(baseUrl, 'llm-configs', '', { method: 'POST', body: JSON.stringify(config) })
-  clearLlmConfigCache()
-  return created
+export function createLlmConfig(baseUrl: string, config: WorkflowLlmConfig): Promise<LlmConfigItem> {
+  return request(baseUrl, 'llm-configs', '', { method: 'POST', body: JSON.stringify(config) })
 }
 
-export async function updateLlmConfig(baseUrl: string, config: WorkflowLlmConfig): Promise<LlmConfigItem> {
+export function updateLlmConfig(baseUrl: string, config: WorkflowLlmConfig): Promise<LlmConfigItem> {
   const { id, ...body } = config
-  const updated = await request<LlmConfigItem>(baseUrl, 'llm-configs', `/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) })
-  clearLlmConfigCache()
-  return updated
+  return request(baseUrl, 'llm-configs', `/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) })
 }
 
-export async function deleteLlmConfig(baseUrl: string, id: string): Promise<{ id: string }> {
-  const deleted = await request<{ id: string }>(baseUrl, 'llm-configs', `/${encodeURIComponent(id)}`, { method: 'DELETE' })
-  clearLlmConfigCache()
-  return deleted
+export function deleteLlmConfig(baseUrl: string, id: string): Promise<{ id: string }> {
+  return request(baseUrl, 'llm-configs', `/${encodeURIComponent(id)}`, { method: 'DELETE' })
 }
 
 export function testLlmConfig(baseUrl: string, id: string): Promise<{ ok: true; message: string }> {

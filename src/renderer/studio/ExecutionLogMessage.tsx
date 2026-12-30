@@ -21,11 +21,11 @@ function ScreenshotPreview({ name, onClose }: { name: string; onClose: () => voi
     return () => { active = false; modal.close() }
   }, [name])
 
-  return createPortal(<dialog ref={dialog} className="timeout-screenshot-dialog" aria-label="超时页面截图"
+  return createPortal(<dialog ref={dialog} className="timeout-screenshot-dialog" aria-label="页面截图"
     onCancel={onClose} onClick={e => { if (e.target === dialog.current) onClose() }}>
-    <section><header><strong>超时页面截图</strong><button type="button" onClick={onClose}>关闭</button></header>
+    <section><header><strong>页面截图</strong><button type="button" onClick={onClose}>关闭</button></header>
       {failed ? <p role="status">本机无法读取截图。请在执行流程的电脑上查看，并确认截图文件仍然存在。</p>
-        : image ? <img src={image} alt="页面操作超时时的浏览器画面" onError={() => setFailed(true)} />
+        : image ? <img src={image} alt="节点失败时的浏览器画面" onError={() => setFailed(true)} />
         : <p role="status">正在读取截图…</p>}
     </section>
   </dialog>, document.body)

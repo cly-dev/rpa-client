@@ -165,14 +165,50 @@ describe('image recognition node', () => {
     expect(state.status).toBe('succeeded')
   })
 
-  it('passes an image URL directly to the vision model without producing probe logs', async () => {
+  it('logs a redacted image URL and passes the original directly to the vision model', async () => {
     const { graph } = fixture()
     const observed: string[] = []
     const imageUrl = 'https://example.com/photo.png?token=secret'
     const state = await runBrowser(graph, driver('case-paid', observed), { onUpdate() {}, wait: async () => {} }, { variables: { photo: imageUrl } })
     expect(state.status).toBe('succeeded')
     expect(observed[0]).toBe(`input:${imageUrl}`)
+    expect(state.logs.some(line => line.message === '待识别图片 1 地址：https://example.com/photo.png?token=******')).toBe(true)
+    expect(state.logs.some(line => line.message.includes(imageUrl))).toBe(false)
     expect(state.logs.some(line => line.message.includes('探针'))).toBe(false)
+  })
+
+  it('publishes input and reference URLs before the call and preserves them if the model cannot download an image', async () => {
+    const { graph, nodeId } = fixture()
+    const nodes = graph.nodes.map(node => node.id === nodeId && node.config.type === 'image-recognition'
+      ? { ...node, config: { ...node.config, comparisonEnabled: true, comparisonSourceMode: 'variable' as const, comparisonImageSource: { kind: 'variable' as const, name: 'reference' } } }
+      : node)
+    const photo = 'https://example.com/proof.jpg?sig=signed-secret&expires=2027-01-01#private-fragment'
+    const reference = 'https://example.com/reference.jpg?X-Amz-Signature=reference-secret'
+    const expectedAddresses = [
+      '变量参考图 1 地址：https://example.com/reference.jpg?X-Amz-Signature=******',
+      '待识别图片 2 地址：https://example.com/proof.jpg?sig=******&expires=2027-01-01',
+    ]
+    let runningAddresses: string[] = []
+    const state = await runBrowser({ ...graph, nodes }, {
+      ...driver('else', []),
+      async recognizeImage(images) {
+        expect(images.map(image => image.dataUrl)).toEqual([reference, tinyPng, photo])
+        expect(runningAddresses).toEqual(expectedAddresses)
+        throw new Error('400 Error while downloading file. Upstream status code: 403.')
+      },
+    }, {
+      onUpdate(next) {
+        if (next.status === 'running') {
+          runningAddresses = next.logs.filter(line => line.nodeId === nodeId && line.message.includes('地址：')).map(line => line.message)
+        }
+      },
+      wait: async () => {},
+    }, { variables: { photo: [tinyPng, photo], reference } })
+    expect(state.status).toBe('failed')
+    const messages = state.logs.map(line => line.message)
+    expect(messages.filter(message => message.includes('地址：'))).toEqual(expectedAddresses)
+    expect(messages.some(message => message.includes('Upstream status code: 403'))).toBe(true)
+    expect(messages.join('\n')).not.toMatch(/signed-secret|reference-secret|private-fragment|data:image/)
   })
 
   it('sends multiple images in one model call and still selects one branch', async () => {

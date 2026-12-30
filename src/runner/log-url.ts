@@ -1,4 +1,4 @@
-const SENSITIVE_LOG_KEY = /password|passwd|pwd|secret|token|authorization|cookie|api[-_]?key|access[-_]?key|session|sign(?:ature)?|auth[_-]?key|x-amz-(?:credential|signature)|密码|令牌|密钥|口令|凭证/i
+const SENSITIVE_LOG_KEY = /^sig$|password|passwd|pwd|secret|token|authorization|cookie|api[-_]?key|access[-_]?key|session|sign(?:ature)?|auth[_-]?key|x-amz-(?:credential|signature)|密码|令牌|密钥|口令|凭证/i
 
 /** Keep image and page URLs readable in logs while hiding credentials in query strings. */
 export function redactLogUrl(url: string): string {

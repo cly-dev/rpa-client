@@ -94,4 +94,36 @@ describe('expandSubflows', () => {
     const result = await runDry(parent, { onUpdate() {}, wait: async () => {} }, [child])
     expect(result.status).toBe('succeeded')
   })
+
+  it('keeps parent model IDs when a child uses the same service catalog', () => {
+    const shared = { id: 'llm-1793168930962', name: 'qwen3.7-plus', enabled: true, model: 'qwen3.7-plus', baseUrl: 'https://example.com', chatPath: '/v1/chat/completions', apiKey: '', maxTokens: 100 }
+    const fallback = { ...shared, id: 'llm-other', name: '默认模型', model: 'other' }
+    const parentStart = { ...createNode('start', { x: 0, y: 0 }), config: { type: 'start' as const, url: 'https://parent.example' } }
+    const call = { ...createNode('call-subflow', { x: 200, y: 0 }), config: { type: 'call-subflow' as const, workflowId: 'child', workflowVersion: 1 } }
+    const parentEnd = createNode('end', { x: 400, y: 0 })
+    const childStart = { ...createNode('start', { x: 0, y: 0 }), config: { type: 'start' as const, url: 'https://child.example' } }
+    const createdAgent = createNode('agent', { x: 200, y: 0 })
+    if (createdAgent.config.type !== 'agent') throw new Error('expected agent')
+    const childAgent = { ...createdAgent, config: { ...createdAgent.config, llmId: shared.id } }
+    const childEnd = createNode('end', { x: 400, y: 0 })
+    const parent = {
+      ...graph('parent', [parentStart, call, parentEnd], [createEdge(parentStart.id, 'default', call.id), createEdge(call.id, 'default', parentEnd.id)], parentStart.id),
+      llm: fallback,
+      llms: [fallback, shared],
+    }
+    const child = {
+      ...graph('child', [childStart, childAgent, childEnd], [createEdge(childStart.id, 'default', childAgent.id), createEdge(childAgent.id, 'default', childEnd.id)], childStart.id),
+      llm: fallback,
+      llms: [fallback, shared],
+    }
+
+    const expanded = expandSubflows(parent, [child])
+    const remappedShared = `${call.id}::child_v1::llm::${shared.id}`
+    const remappedFallback = `${call.id}::child_v1::llm::${fallback.id}`
+    const childNode = expanded.nodes.find(node => node.config.type === 'agent')
+
+    expect(expanded.llms?.map(item => item.id)).toEqual([fallback.id, shared.id, remappedFallback, remappedShared])
+    expect(expanded.llms?.find(item => item.id === shared.id)?.name).toBe('qwen3.7-plus')
+    expect(childNode?.config.type === 'agent' ? childNode.config.llmId : undefined).toBe(remappedShared)
+  })
 })

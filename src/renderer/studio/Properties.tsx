@@ -4,7 +4,7 @@ import { emptyTaskGraph } from '@graph/parallel-structure.ts'
 import { expandSubflows } from '@graph/expand-subflows.ts'
 import { completeOverwriteOutput } from '@graph/output-saving.ts'
 import { nodeOutputDefinitions as nodeDataOutputs, availableVariableNames, nodeVariableNames, loopScopeVariableNames } from '@graph/workflow-variables.ts'
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { approvalOutputName, validApprovalOutputName } from '@graph/approval-outputs.ts'
 import { NODE_CATALOG, newId } from '@graph/catalog.ts'
 import { validateGraph, validatePublishConnections } from '@graph/validate.ts'
@@ -366,6 +366,7 @@ function ConfigFields({
             <label>目标元素<div className="picker-field"><input value={selectorText(config.selector)} onChange={event => { onChange({ ...config, selector: event.target.value }) }} placeholder="点击拾取，或填写 CSS 选择器" /><button type="button" onClick={() => { onPick('selector') }}>拾取元素</button></div></label>
             <label>最大等待时间（毫秒）<ClearableNumberInput min={1} value={config.ms} onChange={event => { onChange({ ...config, ms: Math.max(1, Number(event.target.value)) }) }} /></label>
             <p className="properties-hint">流程会停在此节点，直到元素{mode === 'visible' ? '出现且可见' : '隐藏或从页面移除'}；超过最大等待时间后按节点失败策略处理。</p>
+            <AiPageRecoverySetting checked={config.aiRecovery === true} onChange={aiRecovery => onChange({ ...config, aiRecovery })} />
           </>}
         </div>
       }
@@ -563,7 +564,8 @@ function ConfigFields({
     }
     case 'page-action':
       return <>
-        <div className="page-retry-setting">
+        <AiPageRecoverySetting checked={config.aiRecovery === true} onChange={aiRecovery => onChange({ ...config, aiRecovery })} pageAction />
+        {!config.aiRecovery ? <div className="page-retry-setting">
           <label className="page-retry-toggle">
             页面异常时刷新后重试
             <input type="checkbox" role="switch" checked={config.refreshOnRetry === true}
@@ -573,7 +575,7 @@ function ConfigFields({
           <p id={`page-retry-help-${node.id}`}>
             按节点的最大尝试次数重试，每次刷新后从第一个步骤开始。若已尝试点击或上传，则停止自动重试。
           </p>
-        </div>
+        </div> : null}
         <PageActionEditor graph={graph} nodeId={node.id} steps={config.steps} onChange={steps => { onChange({ ...config, steps }) }} onPick={onPick} />
       </>
     case 'list-row-action':
@@ -716,6 +718,24 @@ function ApiPairSection({ title, items, add, edit, remove }: { title: string; it
   return <div className="api-form-section"><div className="api-form-heading"><strong>{title}</strong><button type="button" onClick={add}>＋添加</button></div>{items.length === 0 ? <p className="api-empty-hint">暂无配置</p> : items.map((item, index) => <div className="api-pair-row" key={`${title}-${index}`}><input value={item.name} placeholder="名称" onChange={event => { edit(index, { ...item, name: event.target.value }) }} /><input value={item.value} placeholder="值，可写 {{变量名}}" onChange={event => { edit(index, { ...item, value: event.target.value }) }} /><button type="button" onClick={() => { remove(index) }}>删除</button></div>)}</div>
 }
 
+function AiPageRecoverySetting({ checked, onChange, pageAction = false }: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  pageAction?: boolean
+}): ReactNode {
+  const helpId = useId()
+  return <div className="page-retry-setting">
+    <label className="page-retry-toggle">
+      AI 修正并继续
+      <input type="checkbox" role="switch" checked={checked} aria-describedby={helpId}
+        onChange={event => onChange(event.target.checked)} />
+    </label>
+    <p id={helpId}>{pageAction
+      ? '等待或点击定位失败后，默认 AI 在当前页面尝试修正一次。点击后的等待可继续，已发出的动作不会重做。'
+      : '元素等待失败后，默认 AI 根据当前页面状态尝试修正一次，成功后继续流程。'}</p>
+  </div>
+}
+
 function PageActionEditor({ graph, nodeId, steps, onChange, onPick }: { graph: WorkflowGraph; nodeId: string; steps: readonly PageActionStep[]; onChange: (steps: readonly PageActionStep[]) => void; onPick: (field: PickerField, stepIndex?: number) => void }): ReactNode {
   const add = (type: PageActionStep['type']): void => {
     const next: PageActionStep = type === 'open' ? { type, url: '' } : type === 'click' ? { type, selector: '' } : type === 'type' ? { type, selector: '', value: { kind: 'literal', value: '' }, inputMode: 'replace' } : type === 'upload' ? { type, selector: '', triggerSelector: '', file: { kind: 'literal', value: '' } } : type === 'hover' ? { type, selector: '' } : type === 'wait' ? { type, ms: 1000 } : { type, selector: '', outputName: 'text', mode: 'text' }
@@ -736,6 +756,8 @@ function PageActionEditor({ graph, nodeId, steps, onChange, onPick }: { graph: W
 }
 
 function ListRowActionEditor({ graph, node, config, onChange, onPick }: { graph: WorkflowGraph; node: WorkflowNode; config: Extract<NodeConfig, { type: 'list-row-action' }>; onChange: (config: Extract<NodeConfig, { type: 'list-row-action' }>, source?: ValueBinding) => void; onPick: (field: PickerField, stepIndex?: number) => void }): ReactNode {
+  const models = graph.llms ?? (graph.llm ? [graph.llm] : [])
+  const defaultModel = graph.llm?.enabled ? graph.llm : models.find(model => model.enabled)
   const patchMatch = (index: number, patch: Partial<(typeof config.matchFields)[number]>): void => {
     onChange({ ...config, matchFields: config.matchFields.map((field, fieldIndex) => fieldIndex === index ? { ...field, ...patch } : field) })
   }
@@ -769,7 +791,11 @@ function ListRowActionEditor({ graph, node, config, onChange, onPick }: { graph:
         {!usingAi ? <label className="llm-switch list-action-advanced-toggle"><input type="checkbox" checked={action.advancedEnabled === true} onChange={event => { patchAction(index, { ...action, advancedEnabled: event.target.checked, applyTo: event.target.checked ? action.applyTo ?? 'all' : 'all' }) }} />高级操作</label> : null}{!usingAi && action.advancedEnabled ? <div className="list-action-advanced"><label>作用范围<select value={action.applyTo ?? 'all'} onChange={event => { const applyTo = event.target.value as 'all' | 'first' | 'remaining'; patchAction(index, { ...action, applyTo }) }}><option value="all">全部匹配行</option><option value="first">仅首个匹配行</option><option value="remaining">其余匹配行</option></select></label>{action.applyTo === 'first' && (action.type === 'type' || action.type === 'select') ? <label>其余匹配行的内容<textarea rows={2} value={action.remainingValue ?? ''} onChange={event => { patchAction(index, { ...action, remainingValue: event.target.value }) }} placeholder="可写 {{变量名}}、{{item.qty}} 或固定文本" /><p className="properties-hint">执行时会解析流程变量和当前数据行变量。</p></label> : null}</div> : null}<label>{action.type === 'upload' ? '行内文件控件（可选）' : '行内目标选择器'}<div className="picker-field"><input value={action.selector} onChange={event => { patchAction(index, { ...action, selector: event.target.value }) }} placeholder={action.type === 'upload' ? '例如 input[type=file]' : 'input.quantity'} /><button type="button" onClick={() => { onPick('listMatchedAction', index) }}>{action.type === 'upload' ? '拾取控件' : '拾取目标'}</button></div></label>{action.type === 'upload' ? <><label>行内上传按钮（可选）<div className="picker-field"><input value={action.triggerSelector ?? ''} onChange={event => { patchAction(index, { ...action, triggerSelector: event.target.value }) }} placeholder="例如 .upload-button" /></div></label><label>图片链接字段<input value={action.dataPath ?? ''} onChange={event => { patchAction(index, { ...action, dataPath: event.target.value }) }} placeholder="例如 imageUrl" /></label><p className="properties-hint">从当前数据行读取图片链接。文件会下载后注入该行的隐藏控件，或通过行内上传按钮触发上传。</p></> : action.type !== 'click' && !usingAi ? <><label>数据字段名<input value={action.dataPath ?? ''} onChange={event => { patchAction(index, { ...action, dataPath: event.target.value }) }} placeholder="qty" /></label><p className="properties-hint">{'从当前行对象读取该属性并回填。例如数据是 [{qty:1}] 时，字段名填 qty 会输入 1。'}</p><label>{action.type === 'select' ? '选项值（可选模板）' : '输入内容（可选模板）'}<textarea rows={2} value={action.value} onChange={event => { patchAction(index, { ...action, value: event.target.value }) }} placeholder="字段名为空时可用 {{item.qty}} 或固定文本" /></label></> : null}{action.type === 'type' && usingAi && aiFill ? <div className="extract-ai-config">
           <label>使用的 AI<select value={aiFill.llmId ?? ''} onChange={event => {
             patchAction(index, { ...action, aiFill: { ...aiFill, llmId: event.target.value || undefined } })
-          }}><option value="">默认 AI</option>{aiFill.llmId && !graph.llms?.some(model => model.id === aiFill.llmId) ? <option value={aiFill.llmId}>原配置不可用，请重新选择</option> : null}{(graph.llms ?? []).map(model => <option key={model.id} value={model.id}>{model.name}</option>)}</select></label>
+          }}>
+            <option value="">{defaultModel ? `默认 AI（${defaultModel.name}）` : '默认 AI（暂无已启用模型）'}</option>
+            {aiFill.llmId && !models.some(model => model.id === aiFill.llmId) ? <option value={aiFill.llmId} disabled>原模型在当前环境不可用</option> : null}
+            {models.map(model => <option key={model.id} value={model.id} disabled={!model.enabled}>{model.name}{model.enabled ? '' : '（未启用）'}</option>)}
+          </select></label>
           <label>填值提示词<textarea rows={4} value={aiFill.prompt} onChange={event => {
             patchAction(index, { ...action, aiFill: { ...aiFill, prompt: event.target.value } })
           }} placeholder="说明 AI 应如何根据整组数据决定每一行的值，可引用 {{变量名}} 或 {{item.字段名}}" /></label>

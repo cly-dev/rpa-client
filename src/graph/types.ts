@@ -110,7 +110,7 @@ export type PageActionStep =
   | { readonly type: 'wait'; readonly ms: number; readonly selector?: string | ElementLocator; readonly waitAfterMs?: number }
   | { readonly type: 'extract'; readonly selector: string | ElementLocator; readonly outputName: string; readonly outputMode?: OutputVariableMode; readonly updateVariable?: string; readonly mode: 'text' | 'value' | 'html'; readonly ai?: ExtractAiConfig; readonly waitAfterMs?: number }
 
-export interface PageActionConfig { readonly type: 'page-action'; readonly refreshOnRetry?: boolean; readonly steps: readonly PageActionStep[] }
+export interface PageActionConfig { readonly type: 'page-action'; readonly refreshOnRetry?: boolean; readonly aiRecovery?: boolean; readonly steps: readonly PageActionStep[] }
 export interface ListRowMatchField {
   readonly selectorMode?: 'css' | 'class-contains'
   readonly rowSelector: string
@@ -251,6 +251,7 @@ export interface GenerateTextConfig { readonly enabled: boolean; readonly prompt
 
 export interface WaitConfig {
   readonly type: 'wait'
+  readonly aiRecovery?: boolean
   readonly locatorMode?: 'container' | 'text'
   /** Omitted in legacy workflows: selector means visible, otherwise duration. */
   readonly mode?: 'duration' | 'visible' | 'hidden'

@@ -1,0 +1,220 @@
+{
+  "format": "rpa-workflow-package",
+  "formatVersion": 1,
+  "exportedAt": "2026-12-29T03:14:15Z",
+  "roots": [
+    {
+      "sourceId": "ai-page-recovery-demo",
+      "sourceVersion": 1
+    }
+  ],
+  "workflows": [
+    {
+      "sourceId": "ai-page-recovery-demo",
+      "sourceVersion": 1,
+      "name": "AI 修正演示 · 等待与页面操作",
+      "kind": "main",
+      "graph": {
+        "workflowId": "ai-page-recovery-demo",
+        "name": "AI 修正演示 · 等待与页面操作",
+        "version": 1,
+        "entryNodeId": "start",
+        "nodes": [
+          {
+            "id": "start",
+            "type": "start",
+            "name": "打开内嵌演示页面",
+            "position": {
+              "x": 60,
+              "y": 180
+            },
+            "inputBindings": {},
+            "config": {
+              "type": "start",
+              "url": "data:text/html;charset=utf-8;base64,PCFkb2N0eXBlIGh0bWw+CjxodG1sIGxhbmc9InpoLUNOIj4KPG1ldGEgY2hhcnNldD0idXRmLTgiPgo8bWV0YSBuYW1lPSJ2aWV3cG9ydCIgY29udGVudD0id2lkdGg9ZGV2aWNlLXdpZHRoLCBpbml0aWFsLXNjYWxlPTEiPgo8dGl0bGU+QUkg5L+u5q2j5ryU56S6PC90aXRsZT4KPHN0eWxlPgpib2R5e21hcmdpbjowO2JhY2tncm91bmQ6I2VlZjJmODtjb2xvcjojMTgyNDM3O2ZvbnQ6MTVweC8xLjU1IHN5c3RlbS11aSxzYW5zLXNlcmlmfQptYWlue21heC13aWR0aDo3OTBweDttYXJnaW46MzhweCBhdXRvO3BhZGRpbmc6MCAyMHB4fQpoMXttYXJnaW46MDtmb250LXNpemU6MzJweH1oMnttYXJnaW46MCAwIDEwcHg7Zm9udC1zaXplOjE3cHh9CnB7bWFyZ2luOjhweCAwIDE0cHg7Y29sb3I6IzQ2NTc3NX1zZWN0aW9ue21hcmdpbjoxMnB4IDA7cGFkZGluZzoxNnB4O2JvcmRlcjoxcHggc29saWQgI2Q2ZGZlYztib3JkZXItcmFkaXVzOjEycHg7YmFja2dyb3VuZDp3aGl0ZX0KYnV0dG9ue2JhY2tncm91bmQ6IzIyNGI5OTtjb2xvcjp3aGl0ZTtib3JkZXI6MDtib3JkZXItcmFkaXVzOjdweDtwYWRkaW5nOjhweCAxM3B4O2ZvbnQ6aW5oZXJpdDtjdXJzb3I6cG9pbnRlcn0KYnV0dG9uOmRpc2FibGVke2JhY2tncm91bmQ6I2RmZTVlZjtjb2xvcjojNTI2MjdkO2N1cnNvcjp3YWl0fW91dHB1dHttYXJnaW4tbGVmdDoxMHB4O2NvbG9yOiMxNTQyODd9cHJle21hcmdpbjowO3doaXRlLXNwYWNlOnByZS13cmFwfQo8L3N0eWxlPgo8bWFpbj4KICA8aDE+QUkg5L+u5q2j5ryU56S6PC9oMT4KICA8cD7mtYvor5XmtYHnqIvkvJrkvp3mrKHop6blj5HkuKTmrKHotoXml7bvvIzmgaLlpI3lkI7moLjlr7nlrp7pmYXngrnlh7vmrKHmlbDjgII8L3A+CiAgPHNlY3Rpb24+CiAgICA8aDI+562J5b6F5YWD57Sg5Ye6546wPC9oMj4KICAgIDxidXR0b24gaWQ9ImFybS13YWl0IiB0eXBlPSJidXR0b24iPuW8gOWni+aooeaLn+WKoOi9vTwvYnV0dG9uPgogICAgPG91dHB1dCBpZD0id2FpdC1zdGF0dXMiIGFyaWEtbGl2ZT0icG9saXRlIj7lsJrmnKrlvIDlp4s8L291dHB1dD4KICAgIDxzcGFuIGlkPSJ3YWl0LXRhcmdldCIgaGlkZGVuPuebruagh+WFg+e0oOW3suWHuueOsDwvc3Bhbj4KICA8L3NlY3Rpb24+CiAgPHNlY3Rpb24gaWQ9ImNsaWNrLXBhbmVsIj4KICAgIDxoMj7lkIzkuIDpobXpnaLlhoXmgaLlpI3lpLHotKXnmoTngrnlh7s8L2gyPgogICAgPGJ1dHRvbiBpZD0iYXJtLWNsaWNrIiB0eXBlPSJidXR0b24iPuW8gOWni+aooeaLn+aMiemSruWKoOi9vTwvYnV0dG9uPgogICAgPGJ1dHRvbiBpZD0iY29uZmlybS1kZW1vIiB0eXBlPSJidXR0b24iIGRpc2FibGVkPuaooeaLn+ehruiupDwvYnV0dG9uPgogICAgPG91dHB1dCBpZD0iY2xpY2stc3RhdHVzIiBhcmlhLWxpdmU9InBvbGl0ZSI+5bCa5pyq5byA5aeLPC9vdXRwdXQ+CiAgPC9zZWN0aW9uPgogIDxzZWN0aW9uPgogICAgPGgyPuWOn+WuueWZqOWklueahOWQjOWQjeaMiemSrjwvaDI+CiAgICA8YnV0dG9uIGlkPSJkZWNveSIgdHlwZT0iYnV0dG9uIj7mqKHmi5/noa7orqQ8L2J1dHRvbj4KICA8L3NlY3Rpb24+CiAgPHNlY3Rpb24+PGgyPumqjOaUtuaVsOaNrjwvaDI+PHByZSBpZD0iZGVtby1yZXN1bHQiPjwvcHJlPjwvc2VjdGlvbj4KPC9tYWluPgo8c2NyaXB0Pgpjb25zdCBnZXQgPSBpZCA9PiBkb2N1bWVudC5nZXRFbGVtZW50QnlJZChpZCk7CmNvbnN0IGNvdW50cyA9IHt3YWl0U3RhcnRzOjAsIHdhaXRSZWFkeTpmYWxzZSwgY2xpY2tTdGFydHM6MCwgY29uZmlybXM6MCwgZGVjb3lDbGlja3M6MH07CmNvbnN0IHJlbmRlciA9ICgpID0+IHsgZ2V0KCdkZW1vLXJlc3VsdCcpLnRleHRDb250ZW50ID0gSlNPTi5zdHJpbmdpZnkoY291bnRzKTsgfTsKcmVuZGVyKCk7CmdldCgnYXJtLXdhaXQnKS5vbmNsaWNrID0gKCkgPT4gewogIGNvdW50cy53YWl0U3RhcnRzKys7CiAgZ2V0KCd3YWl0LXRhcmdldCcpLmhpZGRlbiA9IHRydWU7CiAgZ2V0KCd3YWl0LXN0YXR1cycpLnRleHRDb250ZW50ID0gJ+ato+WcqOaooeaLn+WKoOi9ve+8iDIuMSDnp5LvvIknOwogIGdldCgnd2FpdC1zdGF0dXMnKS5zZXRBdHRyaWJ1dGUoJ2FyaWEtYnVzeScsICd0cnVlJyk7CiAgcmVuZGVyKCk7CiAgc2V0VGltZW91dCgoKSA9PiB7CiAgICBjb3VudHMud2FpdFJlYWR5ID0gdHJ1ZTsKICAgIGdldCgnd2FpdC10YXJnZXQnKS5oaWRkZW4gPSBmYWxzZTsKICAgIGdldCgnd2FpdC1zdGF0dXMnKS50ZXh0Q29udGVudCA9ICflt7LliqDovb0nOwogICAgZ2V0KCd3YWl0LXN0YXR1cycpLnJlbW92ZUF0dHJpYnV0ZSgnYXJpYS1idXN5Jyk7CiAgICByZW5kZXIoKTsKICB9LCAyMTAwKTsKfTsKZ2V0KCdhcm0tY2xpY2snKS5vbmNsaWNrID0gKCkgPT4gewogIGNvdW50cy5jbGlja1N0YXJ0cysrOwogIGdldCgnY29uZmlybS1kZW1vJykuZGlzYWJsZWQgPSB0cnVlOwogIGdldCgnY2xpY2stc3RhdHVzJykudGV4dENvbnRlbnQgPSAn5oyJ6ZKu5pqC5LiN5Y+v54K55Ye777yIMi44IOenku+8iSc7CiAgZ2V0KCdjbGljay1zdGF0dXMnKS5zZXRBdHRyaWJ1dGUoJ2FyaWEtYnVzeScsICd0cnVlJyk7CiAgcmVuZGVyKCk7CiAgc2V0VGltZW91dCgoKSA9PiB7CiAgICBnZXQoJ2NvbmZpcm0tZGVtbycpLmRpc2FibGVkID0gZmFsc2U7CiAgICBnZXQoJ2NsaWNrLXN0YXR1cycpLnRleHRDb250ZW50ID0gJ+aMiemSruW3suWPr+eCueWHuyc7CiAgICBnZXQoJ2NsaWNrLXN0YXR1cycpLnJlbW92ZUF0dHJpYnV0ZSgnYXJpYS1idXN5Jyk7CiAgfSwgMjgwMCk7Cn07CmdldCgnY29uZmlybS1kZW1vJykub25jbGljayA9ICgpID0+IHsKICBjb3VudHMuY29uZmlybXMrKzsKICBnZXQoJ2NsaWNrLXN0YXR1cycpLnRleHRDb250ZW50ID0gJ+ebruagh+aMiemSruW3sueCueWHuyc7CiAgcmVuZGVyKCk7Cn07CmdldCgnZGVjb3knKS5vbmNsaWNrID0gKCkgPT4geyBjb3VudHMuZGVjb3lDbGlja3MrKzsgcmVuZGVyKCk7IH07Cjwvc2NyaXB0Pgo8L2h0bWw+Cg=="
+            },
+            "execution": {
+              "timeoutMs": 30000,
+              "maxAttempts": 1,
+              "onError": "human-handoff"
+            }
+          },
+          {
+            "id": "arm_wait",
+            "type": "page-action",
+            "name": "触发模拟加载",
+            "position": {
+              "x": 310,
+              "y": 180
+            },
+            "inputBindings": {},
+            "config": {
+              "type": "page-action",
+              "steps": [
+                {
+                  "type": "click",
+                  "selector": "#arm-wait"
+                }
+              ]
+            },
+            "execution": {
+              "timeoutMs": 3000,
+              "maxAttempts": 1,
+              "onError": "human-handoff"
+            }
+          },
+          {
+            "id": "wait_recovery",
+            "type": "wait",
+            "name": "等待超时 · AI 修正",
+            "position": {
+              "x": 560,
+              "y": 180
+            },
+            "inputBindings": {},
+            "config": {
+              "type": "wait",
+              "mode": "visible",
+              "selector": "#wait-target",
+              "ms": 650,
+              "aiRecovery": true
+            },
+            "execution": {
+              "timeoutMs": 1800,
+              "maxAttempts": 1,
+              "onError": "human-handoff"
+            }
+          },
+          {
+            "id": "click_recovery",
+            "type": "page-action",
+            "name": "点击失败 · AI 修正",
+            "position": {
+              "x": 810,
+              "y": 180
+            },
+            "inputBindings": {},
+            "config": {
+              "type": "page-action",
+              "aiRecovery": true,
+              "steps": [
+                {
+                  "type": "click",
+                  "selector": "#arm-click"
+                },
+                {
+                  "type": "click",
+                  "selector": "text-exact:模拟确认 · 父级:#click-panel"
+                },
+                {
+                  "type": "extract",
+                  "mode": "text",
+                  "selector": "#demo-result",
+                  "outputName": "demoResult"
+                }
+              ]
+            },
+            "execution": {
+              "timeoutMs": 1200,
+              "maxAttempts": 1,
+              "onError": "human-handoff"
+            }
+          },
+          {
+            "id": "verify",
+            "type": "code",
+            "name": "核对结果与点击次数",
+            "position": {
+              "x": 1060,
+              "y": 180
+            },
+            "inputBindings": {},
+            "config": {
+              "type": "code",
+              "preset": "custom",
+              "input": {
+                "kind": "literal",
+                "value": ""
+              },
+              "inputs": [
+                {
+                  "name": "demoResult",
+                  "binding": {
+                    "kind": "node-output",
+                    "nodeId": "click_recovery",
+                    "port": "demoResult"
+                  }
+                }
+              ],
+              "outputs": [
+                {
+                  "name": "demoPassed",
+                  "valueType": "boolean",
+                  "outputMode": "produce"
+                }
+              ],
+              "outputName": "demoCheck",
+              "outputMode": "produce",
+              "code": "const result = JSON.parse(input.demoResult);\nif (!result.waitReady || result.waitStarts !== 1 || result.clickStarts !== 1 || result.confirms !== 1 || result.decoyClicks !== 0) {\n  throw new Error(\"演示验收失败，实际页面计数：\" + JSON.stringify(result));\n}\nreturn { demoPassed: true };"
+            },
+            "execution": {
+              "timeoutMs": 5000,
+              "maxAttempts": 1,
+              "onError": "human-handoff"
+            }
+          },
+          {
+            "id": "end",
+            "type": "end",
+            "name": "测试通过",
+            "position": {
+              "x": 1310,
+              "y": 180
+            },
+            "inputBindings": {},
+            "config": {
+              "type": "end"
+            },
+            "execution": {
+              "timeoutMs": 30000,
+              "maxAttempts": 1,
+              "onError": "human-handoff"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "id": "start_to_arm_wait",
+            "sourceNodeId": "start",
+            "sourcePort": "default",
+            "targetNodeId": "arm_wait"
+          },
+          {
+            "id": "arm_wait_to_wait_recovery",
+            "sourceNodeId": "arm_wait",
+            "sourcePort": "default",
+            "targetNodeId": "wait_recovery"
+          },
+          {
+            "id": "wait_recovery_to_click_recovery",
+            "sourceNodeId": "wait_recovery",
+            "sourcePort": "default",
+            "targetNodeId": "click_recovery"
+          },
+          {
+            "id": "click_recovery_to_verify",
+            "sourceNodeId": "click_recovery",
+            "sourcePort": "default",
+            "targetNodeId": "verify"
+          },
+          {
+            "id": "verify_to_end",
+            "sourceNodeId": "verify",
+            "sourcePort": "default",
+            "targetNodeId": "end"
+          }
+        ]
+      }
+    }
+  ]
+}

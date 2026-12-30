@@ -6,6 +6,7 @@ const PAGE_METHODS = new Set([
   'openPage', 'reloadPage', 'hover', 'click', 'waitUntilEnabled', 'selectOption', 'type', 'extract', 'waitForLoading',
   'downloadFile', 'uploadFileFromUrl', 'extractList', 'extractListAuto', 'extractListAi', 'extractElementAi', 'operateListRows', 'waitForResponse',
   'waitForUrl', 'elementState', 'waitForPageSettled',
+  'preparePageClick', 'recoverPageTarget',
 ])
 
 /** Start Chromium only when an executed step actually needs a page. */
@@ -41,6 +42,7 @@ export function createLazyBrowserDriver<T extends BrowserSession>(
   const driver = new Proxy(fallback, {
     get(target, property) {
       if (property === 'captureTimeoutScreenshot') return session?.driver.captureTimeoutScreenshot
+      if (property === 'preparePageClick' || property === 'recoverPageTarget') return session?.driver[property]
       if (property === 'currentUrl') return () => session?.driver.currentUrl?.() ?? ''
       if (property === 'currentTitle') return session?.driver.currentTitle === undefined ? undefined : () => session!.driver.currentTitle!()
       if (property === 'prepareLoopWindows') return async () => {

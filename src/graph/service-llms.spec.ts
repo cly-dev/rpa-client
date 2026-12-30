@@ -28,6 +28,21 @@ describe('service AI configs', () => {
     await expect(loadServiceLlmConfigs('http://service.test', 'expired.token.value')).rejects.toBeInstanceOf(ServiceAuthExpiredError)
   })
 
+  it('refreshes model availability at execution time even when a cached entry is still valid', async () => {
+    const response = (enabled: boolean) => ({
+      ok: true, status: 200,
+      json: async () => ({ code: 0, data: { items: [{ ...config, enabled }], total: 1 } }),
+    })
+    const fetchMock = vi.fn().mockResolvedValueOnce(response(false)).mockResolvedValueOnce(response(true))
+    vi.stubGlobal('fetch', fetchMock)
+    const url = 'http://service.test'
+    const token = 'header.payload.signature'
+    expect((await loadServiceLlmConfigs(url, token))[0]?.enabled).toBe(false)
+    expect((await loadServiceLlmConfigs(url, token, { refresh: true }))[0]?.enabled).toBe(true)
+    expect((await loadServiceLlmConfigs(url, token))[0]?.enabled).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
   it('creates runtime-only proxy configs with the service JWT, without exposing the provider key', () => {
     const graph: WorkflowGraph = {
       workflowId: 'wf', name: 'test', version: 1, entryNodeId: 'start', nodes: [], edges: [],

@@ -175,10 +175,12 @@ function replaceCall(graph: WorkflowGraph, callNode: WorkflowNode, child: Workfl
     targetNodeId,
   })))
 
-  const childVariableLlmMap = new Map(childLlmConfigs.map(llm => [llm.id, { ...llm, id: llmIds.get(llm.id) ?? llm.id }]))
+  // Keep parent model IDs intact. Child configs are stored under remapped IDs so
+  // root nodes can still resolve the original service model after expansion.
+  const remappedChildLlms = childLlmConfigs.map(llm => ({ ...llm, id: llmIds.get(llm.id) ?? llm.id }))
   const parentLlms = graph.llms ?? (graph.llm === undefined ? [] : [graph.llm])
   const mergedLlms = new Map(parentLlms.map(llm => [llm.id, llm]))
-  for (const [id, llm] of childVariableLlmMap) mergedLlms.set(id, llm)
+  for (const llm of remappedChildLlms) mergedLlms.set(llm.id, llm)
 
   const merged = mergeDefinitions(graph, child)
   return {

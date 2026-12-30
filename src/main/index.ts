@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { hostname } from 'node:os'
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { parseWorkflow } from '@graph/parse.ts'
-import { RPA_SERVICE_URL, ServiceAuthExpiredError, clearServiceLlmConfigCache, loadServiceLlmConfigs, withServiceLlms } from '@graph/service-llms.ts'
+import { RPA_SERVICE_URL, ServiceAuthExpiredError, clearServiceLlmConfigCache, loadServiceLlmConfigs, resolveListRowAiFillModels, withServiceLlms } from '@graph/service-llms.ts'
 import { approvalReviewResult, approvalReviewFromPrompt, readReviewResult } from '../graph/approval-review.ts'
 import type { ApprovalDecision, ApprovalPrompt, JsonValue, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import { runBrowser, type BrowserRunOptions } from '@runner/browser-run.ts'
@@ -77,10 +77,14 @@ app.whenReady().then(() => {
     serviceTokens.set(event.sender, raw)
     return { ok: true }
   })
-  const loadMainServiceLlms = async (event: IpcMainInvokeEvent) => {
+  const loadMainServiceLlms = async (event: IpcMainInvokeEvent, graphs: readonly WorkflowGraph[], refresh = false) => {
     const token = serviceTokens.get(event.sender)
     if (!token) throw new Error('请先登录')
-    try { return { configs: await loadServiceLlmConfigs(RPA_SERVICE_URL, token), token } }
+    try {
+      const catalog = await loadServiceLlmConfigs(RPA_SERVICE_URL, token, { refresh })
+      const { configs, lookup } = await resolveListRowAiFillModels(RPA_SERVICE_URL, token, catalog, graphs)
+      return { configs, token, lookup }
+    }
     catch (error) {
       if (error instanceof ServiceAuthExpiredError) {
         if (serviceTokens.get(event.sender) === token) serviceTokens.delete(event.sender)
@@ -267,8 +271,10 @@ app.whenReady().then(() => {
     // even when validation fails before the workflow reaches a page node.
     if (headless && payload.requireCurrentPage === true) throw new Error('从当前节点执行到结束需要复用当前浏览器，不能使用无头运行')
     if (headless) await closeCurrentSession()
-    const { configs: serviceLlms, token: serviceToken } = await loadMainServiceLlms(event)
-    const graph = withServiceLlms(admit(payload.graph), serviceLlms, serviceToken)
+    const root = admit(payload.graph)
+    const dependencies = Array.isArray(payload.subflows) ? payload.subflows.map(admit) : []
+    const { configs: serviceLlms, token: serviceToken, lookup: listRowAiModelLookup } = await loadMainServiceLlms(event, [root, ...dependencies], true)
+    const graph = withServiceLlms(root, serviceLlms, serviceToken)
     const executionId = typeof payload.executionId === 'string' ? payload.executionId : undefined
     const resumeValue = typeof payload.resumeApproval === 'object' && payload.resumeApproval !== null ? payload.resumeApproval as { reviewResult?: unknown; nodeId?: unknown; decision?: unknown; comment?: unknown; approverId?: unknown; approverName?: unknown; decidedAt?: unknown } : undefined
     const resumeApproval: BrowserRunOptions['resumeApproval'] = resumeValue && typeof resumeValue.nodeId === 'string' && (resumeValue.decision === 'approved' || resumeValue.decision === 'rejected' || resumeValue.decision === 'timeout') && typeof resumeValue.decidedAt === 'string'
@@ -283,7 +289,7 @@ app.whenReady().then(() => {
     const outputs = typeof payload.outputs === 'object' && payload.outputs !== null && !Array.isArray(payload.outputs)
       ? payload.outputs as Readonly<Record<string, Readonly<Record<string, JsonValue>>>>
       : undefined
-    const subflows = Array.isArray(payload.subflows) ? payload.subflows.map(flow => withServiceLlms(admit(flow), serviceLlms, serviceToken)) : []
+    const subflows = dependencies.map(flow => withServiceLlms(flow, serviceLlms, serviceToken))
     const graphs = [graph, ...subflows]
     const needsExistingPage = workflowNeedsExistingPage(graphs)
     await discardClosedSession()
@@ -384,7 +390,7 @@ app.whenReady().then(() => {
           sender.send('workflow:approval-request', prompt)
           await saved
         },
-      }, { executionId, inputs, variables, outputs, subflows, signal: runController?.signal, allowExistingPage: reuseCurrentPage, stopAfterNodeId: typeof payload.stopAfterNodeId === 'string' ? payload.stopAfterNodeId : undefined, resumeApproval })
+      }, { executionId, inputs, variables, outputs, subflows, listRowAiModelLookup, signal: runController?.signal, allowExistingPage: reuseCurrentPage, stopAfterNodeId: typeof payload.stopAfterNodeId === 'string' ? payload.stopAfterNodeId : undefined, resumeApproval })
       const runSession = lazy.getSession()
       if (headless && payload.openDebugBrowserOnPageActionFailure === true && failedAtPageAction(result)) {
         if (runSession === undefined || !runSession.isUsable()) {
@@ -516,11 +522,11 @@ app.whenReady().then(() => {
     const release = browserGate.begin('准备并拾取元素')
     try {
     const payload = typeof raw === 'object' && raw !== null ? raw as { preparedGraph?: unknown; subflows?: unknown; url?: unknown; mode?: unknown; scopeSelector?: unknown; rowSelectorMode?: unknown; rowSelector?: unknown; rowOffset?: unknown; inputs?: unknown; pickerContext?: unknown; runId?: unknown } : {}
-    const serviceLlms = payload.preparedGraph === undefined ? undefined : await loadMainServiceLlms(event)
-    const preparedGraph = payload.preparedGraph === undefined || serviceLlms === undefined
-      ? undefined : withServiceLlms(admit(payload.preparedGraph), serviceLlms.configs, serviceLlms.token)
-    const subflows = Array.isArray(payload.subflows) && serviceLlms !== undefined
-      ? payload.subflows.map(flow => withServiceLlms(admit(flow), serviceLlms.configs, serviceLlms.token)) : []
+    const root = payload.preparedGraph === undefined ? undefined : admit(payload.preparedGraph)
+    const dependencies = root && Array.isArray(payload.subflows) ? payload.subflows.map(admit) : []
+    const serviceLlms = root === undefined ? undefined : await loadMainServiceLlms(event, [root, ...dependencies])
+    const preparedGraph = root && serviceLlms ? withServiceLlms(root, serviceLlms.configs, serviceLlms.token) : undefined
+    const subflows = serviceLlms ? dependencies.map(flow => withServiceLlms(flow, serviceLlms.configs, serviceLlms.token)) : []
     const targetUrl = typeof payload.url === 'string' ? payload.url : undefined
     const mode = payload.mode === 'container' || payload.mode === 'text' || payload.mode === 'list' || payload.mode === 'list-container' || payload.mode === 'list-row' || payload.mode === 'row-element' ? payload.mode : 'element'
     const pickOptions = {
@@ -677,7 +683,7 @@ app.whenReady().then(() => {
               emitPickerState(next)
             },
             wait: ms => new Promise(resolve => { setTimeout(resolve, ms) }),
-          }, { subflows, inputs })
+          }, { subflows, inputs, listRowAiModelLookup: serviceLlms?.lookup })
           state = next
         }
         if (state.status === 'failed') {

@@ -1,19 +1,21 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { createEdge, createNode } from '@graph/mutate.ts'
 import { parseWorkflow } from '@graph/parse.ts'
+import { clearServiceLlmConfigCache, loadServiceLlmConfigs, resolveListRowAiFillModels, withServiceLlms } from '@graph/service-llms.ts'
 import { validateGraph } from '@graph/validate.ts'
+import { DEFAULT_WINDOW_LOOP } from '@graph/window-loop.ts'
 import type { ListRowActionConfig, WorkflowGraph } from '@graph/types.ts'
 import { runBrowser, type BrowserDriver } from './browser-run.ts'
 import { orderedAiFillValues } from './list-row-ai-fill.ts'
 import { openPlaywrightSession } from './playwright-driver.ts'
 
-function graphForAiFill(url = 'https://example.com', maxAttempts?: number) {
+function graphForAiFill(url = 'https://example.com', maxAttempts?: number, llmId?: string) {
   const start = { ...createNode('start', { x: 0, y: 0 }), config: { type: 'start' as const, url } }
   const config: ListRowActionConfig = {
     type: 'list-row-action', source: { kind: 'literal', value: [{ key: 'A', count: 1 }, { key: 'B', count: 2 }] },
     sourcePath: '', rowSelector: '.row',
     matchFields: [{ rowSelector: '.key', dataPath: 'key', readMode: 'text' }],
-    matchedActions: [{ type: 'type', selector: 'input', value: '', aiFill: { enabled: true, prompt: '根据 {{item.count}} 和 {{rule}} 填写', includeRowText: true, maxAttempts } }],
+    matchedActions: [{ type: 'type', selector: 'input', value: '', aiFill: { enabled: true, prompt: '根据 {{item.count}} 和 {{rule}} 填写', includeRowText: true, maxAttempts, llmId } }],
     unmatchedMode: 'keep', deleteSelector: '', waitAfterDeleteMs: 0, maxDeleteCount: 5,
     missingMatchAction: 'stop', duplicateMatchAction: 'all', emptySourceAction: 'stop', outputName: 'result',
   }
@@ -29,6 +31,7 @@ function graphForAiFill(url = 'https://example.com', maxAttempts?: number) {
 
 const handlers = { onUpdate() {}, async wait() {} }
 const baseDriver: BrowserDriver = { async openPage() {}, async click() {}, async type() {}, async extract() { return '' }, async waitFor() {} }
+afterEach(() => { clearServiceLlmConfigCache(); vi.unstubAllGlobals() })
 
 it('validates exactly one scalar per row and preserves zeros, empty strings and row order', () => {
   expect(orderedAiFillValues([{ row: 3, value: '' }, { row: 1, value: '01' }, { row: 2, value: 0 }], 3)).toEqual(['01', '0', ''])
@@ -62,6 +65,124 @@ it('round-trips an AI input step and passes each matched group plus its resolved
     ['根据 1 和 自定义规则 填写', { key: 'A', count: 1 }, 2],
     ['根据 2 和 自定义规则 填写', { key: 'B', count: 2 }, 3],
   ])
+})
+
+it('resolves an explicit model omitted by the catalog and uses it in every window', async () => {
+  const source = graphForAiFill(undefined, undefined, 'selected')
+  const [start, rows, end] = source.nodes
+  const loop = {
+    ...createNode('for-each', { x: 0, y: 0 }), config: {
+      type: 'for-each' as const, collection: { kind: 'literal' as const, value: ['A', 'B', 'C'] },
+      itemVar: 'item', indexVar: 'index', maxItems: 3, retryCount: 0, onItemError: 'stop' as const,
+      windowExecution: DEFAULT_WINDOW_LOOP,
+    },
+  }
+  const open = { ...createNode('open-page', { x: 0, y: 0 }), config: { type: 'open-page' as const, url: 'https://example.test/list' } }
+  const next = createNode('continue-loop', { x: 0, y: 0 })
+  const persisted = parseWorkflow({
+    ...source, version: 7, nodes: [start!, loop, open, rows!, next, end!],
+    edges: [
+      createEdge(start!.id, 'default', loop.id), createEdge(loop.id, 'body', open.id),
+      createEdge(open.id, 'default', rows!.id), createEdge(rows!.id, 'default', next.id),
+      createEdge(loop.id, 'done', end!.id),
+    ],
+  })
+  if (!persisted.ok) throw new Error('解析失败')
+  const base = 'https://service.test'
+  const token = 'test-token'
+  const selected = { ...source.llm!, id: 'selected', name: '填值模型' }
+  const mockFetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: 0, data: { items: [source.llm!], total: 1 } }))
+    .mockResolvedValueOnce(Response.json({ code: 0, data: selected }))
+  vi.stubGlobal('fetch', mockFetch)
+  const catalog = await loadServiceLlmConfigs(base, token)
+  const { configs } = await resolveListRowAiFillModels(base, token, catalog, [persisted.graph, persisted.graph])
+  const graph = withServiceLlms(persisted.graph, configs, token, base)
+  const generateListAiFill = vi.fn<NonNullable<BrowserDriver['generateListAiFill']>>(async () => [{ row: 1, value: 1 }])
+  const state = await runBrowser(graph, {
+    ...baseDriver,
+    async prepareLoopWindows() {
+      return async signal => ({
+        driver: {
+          ...baseDriver, generateListAiFill,
+          async operateListRows({ items }) {
+            const item = items[0]!
+            expect(await item.fillWithAi!(0, [{ row: 1, pageRow: 1, matchValues: item.matchValues }], signal)).toEqual(['1'])
+            return { totalPageRows: 1, targetDataCount: 2, matchedCount: 1, updatedCount: 1, deletedCount: 0, finalPageRows: 1, missingItems: [1], duplicateItems: [], deletedKeys: [] }
+          },
+        },
+        async close() {},
+      })
+    },
+  }, handlers)
+  expect(state.status, state.logs.map(log => log.message).join('\n')).toBe('succeeded')
+  expect(mockFetch).toHaveBeenCalledTimes(2)
+  expect(mockFetch).toHaveBeenLastCalledWith(`${base}/llm-configs/selected`, expect.objectContaining({ headers: { Authorization: `Bearer ${token}` } }))
+  expect(generateListAiFill).toHaveBeenCalledTimes(3)
+  for (const [, model] of generateListAiFill.mock.calls) {
+    expect(model).toMatchObject({ id: 'selected', baseUrl: `${base}/llm-configs/selected` })
+  }
+  expect(state.logs[0]?.message).toBe('执行流程「List AI」v7')
+  expect(state.logs.filter(log => log.message.includes('AI 填值使用模型「填值模型」（ID：selected）'))).toHaveLength(3)
+})
+
+it.each([
+  { llmId: 'unavailable', enabled: true, checked: true, expected: 'RPA 服务 service.test 按 ID 查询返回 HTTP 404（40411）' },
+  { llmId: 'unavailable', enabled: true, checked: false, expected: '在本次运行加载的配置中找不到模型（ID：unavailable）' },
+  { llmId: 'configured', enabled: false, checked: true, expected: '模型「填值模型」未启用' },
+] as const)('reports why the configured model could not be used ($llmId, checked=$checked)', async ({ llmId, enabled, checked, expected }) => {
+  const source = graphForAiFill(undefined, undefined, llmId)
+  const base = 'https://service.test'
+  const token = 'test-token'
+  const catalog = [source.llm!, { ...source.llm!, id: 'configured', enabled, name: '填值模型' }]
+  const mockFetch = vi.fn().mockResolvedValue(Response.json({ code: 40411 }, { status: 404 }))
+  vi.stubGlobal('fetch', mockFetch)
+  const { configs, lookup } = await resolveListRowAiFillModels(base, token, catalog, checked ? [source] : [])
+  expect(mockFetch).toHaveBeenCalledTimes(checked && llmId === 'unavailable' ? 1 : 0)
+  const graph = withServiceLlms(source, configs, token, base)
+  const generateListAiFill = vi.fn()
+  const operateListRows = vi.fn()
+  const state = await runBrowser(graph, { ...baseDriver, generateListAiFill, operateListRows }, handlers, { listRowAiModelLookup: lookup })
+  expect(state.status).toBe('failed')
+  expect(state.logs.some(log => log.message.includes(expected))).toBe(true)
+  expect(generateListAiFill).not.toHaveBeenCalled()
+  expect(operateListRows).not.toHaveBeenCalled()
+})
+
+it('keeps a root list-row model usable after expanding a subflow that shares the same catalog', async () => {
+  const selected = { id: 'llm-1793168930962', name: 'qwen3.7-plus', enabled: true, model: 'qwen3.7-plus', baseUrl: 'https://example.com', chatPath: '/v1/chat/completions', apiKey: '', maxTokens: 100 }
+  const fallback = { ...selected, id: 'llm-other', name: '默认模型', model: 'other' }
+  const source = graphForAiFill('https://example.com', undefined, selected.id)
+  const start = source.nodes[0]!
+  const rows = source.nodes[1]!
+  const end = source.nodes[2]!
+  const call = { ...createNode('call-subflow', { x: 50, y: 0 }), config: { type: 'call-subflow' as const, workflowId: 'child', workflowVersion: 1, inputMappings: [] } }
+  const root = withServiceLlms({
+    ...source,
+    nodes: [start, call, rows, end],
+    edges: [createEdge(start.id, 'default', call.id), createEdge(call.id, 'default', rows.id), createEdge(rows.id, 'default', end.id)],
+  }, [fallback, selected], 'token', 'https://service.test')
+  const childStart = { ...createNode('start', { x: 0, y: 0 }), config: { type: 'start' as const, url: 'https://example.com' } }
+  const childEnd = createNode('end', { x: 200, y: 0 })
+  const child = withServiceLlms({
+    workflowId: 'child', name: 'child', version: 1, entryNodeId: childStart.id,
+    nodes: [childStart, childEnd], edges: [createEdge(childStart.id, 'default', childEnd.id)],
+  }, [fallback, selected], 'token', 'https://service.test')
+  const generateListAiFill = vi.fn<NonNullable<BrowserDriver['generateListAiFill']>>(async ({ rows: matched }) => matched.map(({ row }) => ({ row, value: String(row) })))
+  const state = await runBrowser(root, {
+    ...baseDriver, generateListAiFill,
+    async operateListRows({ items }) {
+      for (const item of items) {
+        expect(await item.fillWithAi!(0, [{ row: 1, pageRow: 1, matchValues: item.matchValues }], new AbortController().signal)).toEqual(['1'])
+      }
+      return { totalPageRows: 2, targetDataCount: 2, matchedCount: 2, updatedCount: 2, deletedCount: 0, finalPageRows: 2, missingItems: [], duplicateItems: [], deletedKeys: [] }
+    },
+  }, handlers, { subflows: [child] })
+  expect(state.status, state.logs.map(log => log.message).join('\n')).toBe('succeeded')
+  expect(generateListAiFill).toHaveBeenCalledTimes(2)
+  for (const [, model] of generateListAiFill.mock.calls) {
+    expect(model).toMatchObject({ id: selected.id, name: 'qwen3.7-plus' })
+  }
 })
 
 it('retries only AI generation up to the configured limit when the group is invalid', async () => {

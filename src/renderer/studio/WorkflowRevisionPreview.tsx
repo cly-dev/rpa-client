@@ -3,6 +3,7 @@ import { Background, Controls, MarkerType, ReactFlow, ViewportPortal, type Edge,
 import { NODE_CATALOG } from '@graph/catalog.ts'
 import type { WorkflowContextVariable, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import { getWorkflowRevision, RPA_SERVICE_URL } from '../workflow-api.ts'
+import { copyTextToClipboard } from './clipboard.ts'
 import { FlowNode } from './FlowNode.tsx'
 import { recordNodeMeasurements, toFlowNodes, type NodeSize } from './flow-nodes.ts'
 import { loopRegions } from './loop-regions.ts'
@@ -99,7 +100,7 @@ function RevisionCanvas({ graph, onOpen }: { graph: WorkflowGraph; onOpen: (loca
         <option value="">选择节点</option>
         {graph.nodes.map(node => <option value={node.id} key={node.id}>{node.name} · {NODE_CATALOG[node.type].title}</option>)}
       </select></label>
-      {selected === undefined ? <p>点击画布上的节点，查看发布时的参数。</p> : <RevisionNodeDetails key={selected.id} node={selected} onOpen={onOpen} />}
+      {selected === undefined ? <p>选择节点后可查看发布时的配置并复制 JSON。</p> : <RevisionNodeDetails key={selected.id} node={selected} onOpen={onOpen} />}
       {inputs.length > 0 || variables.length > 0 ? <details>
         <summary>流程输入和变量</summary>
         <pre>{JSON.stringify({ inputs: inputs.map(maskDefault), variables: variables.map(maskDefault) }, null, 2)}</pre>
@@ -109,6 +110,7 @@ function RevisionCanvas({ graph, onOpen }: { graph: WorkflowGraph; onOpen: (loca
 }
 
 function RevisionNodeDetails({ node, onOpen }: { node: WorkflowNode; onOpen: (location: Location) => void }): ReactNode {
+  const [copyStatus, setCopyStatus] = useState<'copying' | 'copied' | 'failed'>()
   const { config } = node
   const tasks = config.type === 'parallel-tasks' ? config.tasks : []
   const params = config.type === 'parallel-tasks' ? { ...config, tasks: tasks.map(({ graph: _graph, ...task }) => task) } : config
@@ -116,6 +118,21 @@ function RevisionNodeDetails({ node, onOpen }: { node: WorkflowNode; onOpen: (lo
     ? { workflowId: config.workflowId, version: config.workflowVersion } : undefined
 
   return <>
+    <div className="workflow-revision-node-heading">
+      <h4>{node.name}</h4>
+      <button type="button" disabled={copyStatus === 'copying'} onClick={async () => {
+        setCopyStatus('copying')
+        try {
+          await copyTextToClipboard(JSON.stringify(node, null, 2))
+          setCopyStatus('copied')
+        } catch {
+          setCopyStatus('failed')
+        }
+      }}>复制 JSON</button>
+    </div>
+    <div className="workflow-revision-copy-status" role="status">
+      {copyStatus === 'copied' ? '已复制到剪贴板' : copyStatus === 'failed' ? '复制失败，请重试' : null}
+    </div>
     {pinned ? <button type="button" onClick={() => onOpen({ source: pinned, label: `${node.name} v${pinned.version}` })}>查看引用的子流程 v{pinned.version}</button> : null}
     {tasks.map(({ graph, ...task }) => {
       const name = task.name || '未命名任务'

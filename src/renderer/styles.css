@@ -594,6 +594,11 @@ textarea { resize: vertical; }
 .workflow-revision-inspector p { margin: 6px 0 12px; color: var(--muted); font-size: 12px; }
 .workflow-revision-inspector label { display: grid; gap: 4px; margin-bottom: 12px; }
 .workflow-revision-inspector select { width: 100%; }
+.workflow-revision-node-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.workflow-revision-node-heading h4 { min-width: 0; margin: 5px 0; font-size: 13px; }
+.workflow-revision-node-heading > button { flex: 0 0 auto; white-space: nowrap; }
+.workflow-revision-copy-status { margin: 4px 0 8px; color: var(--muted); font-size: 11px; }
+.workflow-revision-copy-status:empty { margin: 0; }
 .workflow-revision-inspector > button { display: block; margin-bottom: 8px; max-width: 100%; text-align: left; }
 .workflow-revision-inspector details { margin-top: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
 .workflow-revision-inspector summary { cursor: pointer; font-size: 12px; font-weight: 600; }

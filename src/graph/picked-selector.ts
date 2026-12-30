@@ -1,10 +1,46 @@
 const FINGERPRINT_PREFIXES = ['text-exact:rpa-context:', 'rpa-fingerprint:'] as const
 
+export const PICKED_SCOPE_ROOTS = [
+  'dialog', 'form', '[role="dialog"]', '[role="alertdialog"]', '[role="form"]',
+  '[role="region"]', '[role="toolbar"]', '.arco-drawer-wrapper', '.arco-modal-wrapper',
+  '.ant-drawer', '.ant-modal', '.el-drawer', '.el-dialog', '.modal',
+] as const
+
+export const PICKED_SCOPE_REGIONS = [
+  'footer', '[role="contentinfo"]', '.arco-drawer-footer', '.arco-drawer-content',
+  '.arco-modal-footer', '.arco-modal-content', '.ant-drawer-footer', '.ant-drawer-body',
+  '.ant-modal-footer', '.ant-modal-body', '.el-drawer__footer', '.el-drawer__body',
+  '.el-dialog__footer', '.el-dialog__body', '.modal-footer', '.modal-body',
+] as const
+
+/** Upgrade an old picker-generated portal path without dropping a business field or row scope. */
+export function legacyPickedScope(path: string | undefined): string | undefined {
+  const parts = path?.trim().split(/\s*>\s*/) ?? []
+  if (parts[0] !== 'html' || !/^body(?::nth-of-type\(1\))?$/.test(parts[1] ?? '')) return undefined
+  const segments = parts.slice(2)
+  if (segments.some(segment => !/^[a-z][\w-]*(?:\.[\w-]+)*(?::nth-of-type\(\d+\))?$/.test(segment))) return undefined
+
+  const includes = (segment: string, selector: string): boolean => {
+    const tokens = segment.replace(/:nth-of-type\(\d+\)$/, '').split('.')
+    return selector.startsWith('.') ? tokens.slice(1).includes(selector.slice(1)) : tokens[0] === selector
+  }
+  const rootIndex = segments.findIndex(segment => PICKED_SCOPE_ROOTS.some(root => includes(segment, root)))
+  if (rootIndex < 0) return undefined
+  const regionIndex = segments.map(segment => PICKED_SCOPE_REGIONS.some(region => includes(segment, region))).lastIndexOf(true)
+  const boundary = Math.max(rootIndex, regionIndex)
+  const layout = /^(?:div|span)(?:\.(?:arco-space(?:-[\w-]+)?|ant-space(?:-[\w-]+)?|el-space(?:__[\w-]+)?))*(?::nth-of-type\(\d+\))?$/
+  if (segments.slice(boundary + 1).some(segment => !layout.test(segment))) return undefined
+  const root = PICKED_SCOPE_ROOTS.find(scope => includes(segments[rootIndex]!, scope))!
+  const region = boundary === rootIndex ? undefined : PICKED_SCOPE_REGIONS.find(scope => includes(segments[boundary]!, scope))
+  return region === undefined ? root : `${root} ${region}`
+}
+
 interface SelectorFingerprintIdentity {
   readonly css?: unknown
   readonly parentPath?: unknown
   readonly tag?: unknown
   readonly role?: unknown
+  readonly semanticScope?: unknown
 }
 
 function parseFingerprint(selector: string): SelectorFingerprintIdentity | undefined {
@@ -23,7 +59,7 @@ function fingerprintIdentity(selector: string): string | undefined {
   return JSON.stringify({
     tag: parsed.tag,
     css: parsed.css,
-    parentPath: typeof parsed.parentPath === 'string' ? parsed.parentPath : '',
+    parentPath: typeof parsed.semanticScope === 'string' ? parsed.semanticScope : typeof parsed.parentPath === 'string' ? parsed.parentPath : '',
   })
 }
 
