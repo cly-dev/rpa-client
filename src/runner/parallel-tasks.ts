@@ -42,7 +42,7 @@ export async function executeParallelTasks(
     const call = { ...createNode('call-subflow', {x:200,y:0}), id: `${node.id}_${task.id}_call`, name: task.name, config: {type:'call-subflow' as const, workflowId:child.workflowId, workflowVersion:child.version,
       inputMappings:task.inputMappings.map(mapping => ({inputName:mapping.inputName, source:{kind:'literal' as const, value:resolveBindingInContext(mapping.source,snapshot)}}))} }
     const end = { ...createNode('end', {x:400,y:0}), id:`${node.id}_${task.id}_end` }
-    const wrapper: WorkflowGraph = {workflowId:`${node.id}_${task.id}`,name:task.name,version:1,entryNodeId:start.id,nodes:[start,call,end],edges:[createEdge(start.id,'default',call.id),createEdge(call.id,'default',end.id)],context:graph.context,webhook:graph.webhook,llm:context.llm,llms:Object.values(context.llms ?? {})}
+    const wrapper: WorkflowGraph = {workflowId:`${node.id}_${task.id}`,name:task.name,version:1,entryNodeId:start.id,nodes:[start,call,end],edges:[createEdge(start.id,'default',call.id),createEdge(call.id,'default',end.id)],context:graph.context,webhook:graph.webhook,aiRecovery:graph.aiRecovery,aiRecoveryModelId:graph.aiRecoveryModelId,llm:context.llm,llms:Object.values(context.llms ?? {})}
     return {task, flow:wrapper, dependencies:task.graph?[child,...bundle.filter(flow=>flow.workflowId!==child.workflowId||flow.version!==child.version)]:bundle}
   })
   const stableVariables = Object.fromEntries(Object.entries(snapshot.variables).filter(([key]) => key !== config.outputName && !/^(successCount|failureCount)(_|$)/.test(key)))
@@ -59,9 +59,11 @@ export async function executeParallelTasks(
     progress({result:summary(waiting?'waiting-approval':'running'),logs})
   }
   emit()
+  const replayBlocked = new Set<string>()
+  let mutationAttempted = false
   for (let attempt=1; attempt<=Math.max(1,node.execution.maxAttempts); attempt++) {
     const settled = await Promise.allSettled(plans.map(async ({task,flow,dependencies}) => {
-      if (taskStates[task.id].status === 'succeeded') return
+      if (taskStates[task.id].status === 'succeeded' || replayBlocked.has(task.id)) return
       taskStates[task.id] = {name:task.name,status:'running',outputs:{}}
       let seenLogs=0
       emit([{at:Date.now(),nodeId:node.id,nodeName:node.name,message:`任务「${task.name}」开始（第 ${attempt} 次尝试）`}])
@@ -76,7 +78,11 @@ export async function executeParallelTasks(
           },
           requestApproval: handlers.requestApproval === undefined ? undefined : prompt => handlers.requestApproval!({...prompt,executionId:context.runtime.executionId,workflowId:context.runtime.workflowId,nodeName:`${task.name} / ${prompt.nodeName}`}),
         }, {executionId:context.runtime.executionId,outputs:structuredClone(snapshot.outputs),inputs:structuredClone(snapshot.inputs),variables:structuredClone(snapshot.variables),subflows:dependencies,listRowAiModelLookup:options.listRowAiModelLookup,signal:options.signal,allowExistingPage:true,blockingApprovals:true})
-        if (state.status !== 'succeeded') throw new Error(`任务执行失败：${[...state.logs].reverse().find(log=>/失败|超时/.test(log.message))?.message ?? state.status}`)
+        if (state.preventReplay) mutationAttempted = true
+        if (state.status !== 'succeeded') {
+          if (state.preventReplay) replayBlocked.add(task.id)
+          throw new Error(`任务执行失败：${[...state.logs].reverse().find(log=>/失败|超时/.test(log.message))?.message ?? state.status}`)
+        }
         const written = new Set<string>()
         for(const source of expandSubflows(flow,dependencies).nodes){
           if(state.nodes[source.id]!=='succeeded')continue
@@ -97,9 +103,9 @@ export async function executeParallelTasks(
     if (Object.values(taskStates).every(task=>task.status==='succeeded')) {
       const outputs: Record<string,JsonValue> = {[config.outputName]:summary('succeeded')}
       for (const task of Object.values(taskStates)) Object.assign(outputs,task.outputs)
-      return {message:`${plans.length} 个并行任务全部成功，继续下一节点`,outputs}
+      return {message:`${plans.length} 个并行任务全部成功，继续下一节点`,outputs,preventReplay:mutationAttempted}
     }
   }
   const failed=Object.values(taskStates).filter(t=>t.status==='failed').map(t=>t.name)
-  return {message:`并行任务失败：${failed.join('、')}；已保留成功任务结果，重试时仅执行失败任务`,halt:'failed',status:node.execution.onError==='human-handoff'?'waiting-user':'failed',outputs:{[config.outputName]:summary('failed')}}
+  return {message:`并行任务失败：${failed.join('、')}；已保留成功任务结果${replayBlocked.size ? '，已停止重试可能写入页面的任务' : '，重试时仅执行失败任务'}`,halt:'failed',status:node.execution.onError==='human-handoff'?'waiting-user':'failed',outputs:{[config.outputName]:summary('failed')},preventReplay:mutationAttempted}
 }

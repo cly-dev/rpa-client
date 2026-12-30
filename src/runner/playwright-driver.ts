@@ -1508,12 +1508,13 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
     const picked = parseReadableScopedTextSelector(request.selector) ?? parseElementFingerprint(request.selector)
     const scope = picked?.parentPath && picked.textIndex === undefined ? page.locator(picked.parentPath) : undefined
     let alternative: Locator | undefined
-    if (request.target !== 'hidden' && picked?.text && scope && await scope.count() === 1) {
+    if (request.target !== 'hidden' && request.target !== 'list' && picked?.text && scope && await scope.count() === 1) {
       let candidate = scope.getByText(picked.text, { exact: true }).visible()
       if ('tag' in picked && picked.tag) candidate = candidate.and(page.locator(picked.tag))
       if (await candidate.count() === 1) alternative = candidate
     }
-    const loading = await page.locator('[aria-busy="true"], [role="progressbar"], .arco-spin-loading, .ant-spin-spinning').visible().count()
+    const loadingIndicators = page.locator('[aria-busy="true"], [role="progressbar"], .arco-spin-loading, .ant-spin-spinning').visible()
+    const loading = await loadingIndicators.count()
     recoverySignal.throwIfAborted()
     const proposal = await generateAgent(
       `失败类型：${request.failure}。目标动作：${request.target}。可见加载标记：${loading} 个。原容器内有唯一精确匹配：${Boolean(alternative)}。`,
@@ -1527,11 +1528,22 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
     if (proposal.action === 'scoped' && scope && alternative && await scope.count() === 1 && await alternative.count() === 1) {
       report(`修正后实际定位（原容器内的唯一匹配）：${alternative.toString()}`)
       if (request.target === 'click') return prepareClick(alternative, request.pageUrl, timeoutMs, recoverySignal)
+      if (request.target === 'read' && picked?.parentPath) {
+        const identity = 'tag' in picked ? { ...picked, semanticScope: picked.semanticScope ?? picked.parentPath } : undefined
+        return { selector: identity ? `${SCOPED_TEXT_EXACT_PREFIX}${encodeURIComponent(JSON.stringify(identity))}` : request.selector }
+      }
       await alternative.waitFor({ state: 'visible', timeout: timeoutMs })
       if (await scope.count() !== 1 || await alternative.count() !== 1) throw new Error('修正后的等待目标发生变化')
     } else if (proposal.action === 'retry' && request.failure !== 'ambiguous') {
       const reportLocator = (locator: string): void => report(`修正后实际定位（沿用原选择器，重新等待）：${locator}`)
       if (request.target === 'click') return preparePageClick(request.selector, timeoutMs, recoverySignal, reportLocator)
+      if (request.target === 'read' || request.target === 'list') {
+        reportLocator(request.selector)
+        if (loading > 0) await loadingIndicators.first().waitFor({ state: 'hidden', timeout: timeoutMs })
+        recoverySignal.throwIfAborted()
+        checkPage(request.pageUrl)
+        return { selector: request.selector }
+      }
       await waitForConditionSelector(page, request.selector, request.target, timeoutMs, reportLocator)
     } else {
       throw new Error('AI 未找到可确认的恢复方案，请检查当前页面')
@@ -1579,6 +1591,13 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
     const rowSelector = request.rowSelectorMode === 'class-contains'
       ? classContainsSelector(request.rowSelector)
       : request.rowSelector
+    const listScope = request.containerSelector.trim() || rowSelector
+    let actionDispatched = false
+    const beforeRowAction = (): void => {
+      request.recoverySignal?.throwIfAborted()
+      actionDispatched = true
+      request.onActionDispatched?.()
+    }
     const rows = (): Locator => request.containerSelector.trim() === ''
       ? page.locator(rowSelector)
       : page.locator(request.containerSelector).locator(rowSelector)
@@ -1605,7 +1624,7 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
         throw new Error(`读取页面第 ${rowIndex + 1} 行的匹配字段 ${fieldIndex + 1} 失败（${field.selector || '当前行'}）：${detail}`)
       }
     }))
-    const scan = async (reason?: string, includeRows = false): Promise<Array<{ index: number; key: string; label: string; values: readonly string[] }>> => {
+    const readRows = async (reason?: string, includeRows = false): Promise<Array<{ index: number; key: string; label: string; values: readonly string[] }>> => {
       const collection = rows()
       const count = await collection.count()
       const result: Array<{ index: number; key: string; label: string; values: readonly string[] }> = []
@@ -1619,6 +1638,14 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
         if (result.length > 50) trace(`页面行明细仅展示前 50 条，另有 ${result.length - 50} 条未展开`)
       }
       return result
+    }
+    const scan = async (reason?: string, includeRows = false) => {
+      try { return await readRows(reason, includeRows) }
+      catch (error) {
+        if (actionDispatched || !request.recoverScan) throw error
+        await request.recoverScan(listScope, error)
+        return readRows(reason, includeRows)
+      }
     }
     const operationRow = async (rowIndex: number, itemIndex: number): Promise<Locator> => {
       const row = rows().nth(rowIndex)
@@ -1686,6 +1713,10 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
 
     for (const item of request.items) {
       let matches = (await scan()).filter(row => valuesMatch(row.values, item.matchValues))
+      if (matches.length === 0 && request.missingMatchAction === 'stop' && !actionDispatched && request.recoverScan) {
+        await request.recoverScan(listScope, new Error(`目标数据第 ${item.index + 1} 条未匹配到页面行`))
+        matches = (await readRows('AI 修正后重新扫描')).filter(row => valuesMatch(row.values, item.matchValues))
+      }
       trace(`匹配目标数据第 ${item.index + 1} 条：页面命中 ${matches.length} 行${matches.length > 0 ? `（第 ${matches.map(row => row.index + 1).join('、')} 行）` : ''}`)
       if (matches.length === 0) {
         missingItems.push(item.index)
@@ -1785,6 +1816,7 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
               await verifyInput(occurrence, plan.selector, input)
               aiSignal.throwIfAborted()
               const value = plan.values[occurrence]!
+              beforeRowAction()
               await input.fill(value, { timeout: request.timeoutMs })
               const logValue = safeErrorMessage(/^https?:\/\//i.test(value) ? redactLogUrl(value) : value)
               const valuePreview = `${JSON.stringify(logValue.slice(0, 120))}${logValue.length > 120 ? '…' : ''}`
@@ -1804,6 +1836,7 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
               ? item.remainingActionValues?.[actionIndex] ?? ''
               : item.actionValues[actionIndex] ?? ''
             trace(`目标数据第 ${item.index + 1} 条 → 页面第 ${current.index + 1} 行：执行操作 ${actionIndex + 1}/${request.actions.length} ${action.type}（${action.selector || '当前行'}）${action.type === 'type' ? `，输入长度 ${actionValue.length}，方式=${action.inputMode}` : action.type === 'select' ? `，选项=${preview(actionValue, 60)}` : action.type === 'upload' ? `，上传行数据对应的图片：${redactLogUrl(actionValue)}` : ''}`)
+            beforeRowAction()
             if (action.type === 'type') await typeIntoLocator(target, actionValue, request.timeoutMs, action.inputMode)
             else if (action.type === 'select') await target.selectOption(actionValue, { timeout: request.timeoutMs })
             else if (action.type === 'upload') {
@@ -1838,9 +1871,11 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
         if (unwanted === undefined) break
         trace(`准备删除当前页面第 ${unwanted.index + 1} 行；匹配值=${preview(unwanted.label) || '（空）'}`)
         const row = rows().nth(unwanted.index)
+        beforeRowAction()
         await clickResolvedLocator(row.locator(request.deleteSelector).first(), request.timeoutMs)
         trace(`已点击第 ${unwanted.index + 1} 行删除按钮`)
         if (request.confirmSelector.trim() !== '') {
+          beforeRowAction()
           await clickResolvedLocator(await resolveTargetLocator(page, request.confirmSelector, request.timeoutMs), request.timeoutMs)
           trace('已点击全局删除确认按钮')
         }
@@ -2036,10 +2071,11 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
       }
       return { fileName, mimeType, size: buffer.byteLength }
     },
-    async extract(selector: string): Promise<string> {
+    async extract(selector: string, timeoutMs = 30_000): Promise<string> {
       // Empty containers may have no rendered width; their current content is
       // still a valid extraction result. Legacy text picks keep visible replay.
-      return (await (await resolveTargetLocator(page, selector, 30_000, containerSelectorPath(selector) === undefined)).innerText()).trim()
+      const deadline = Date.now() + timeoutMs
+      return (await (await resolveTargetLocator(page, selector, timeoutMs, containerSelectorPath(selector) === undefined)).innerText({ timeout: Math.max(1, deadline - Date.now()) })).trim()
     },
     extractElementAi: (request, llm) => extractPageElementWithAi(page, request, llm, signal),
     async extractList(rowSelector: string, fields: readonly { name: string; selector: string; attribute?: string }[]): Promise<readonly Record<string, import('@graph/types.ts').JsonValue>[]> {

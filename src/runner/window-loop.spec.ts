@@ -285,6 +285,18 @@ describe('multi-window loop', () => {
     expect(state.outputs.loop?.loopResults).toMatchObject([{ index: 0, status: 'failed', attempts: 1, approvalDecision: 'approved' }])
   })
 
+  it('stops round retries once a page action with workflow recovery dispatched a click', async () => {
+    const { parent, calls } = driverWithWindows({ async onClick() { throw new Error('点击响应超时') } })
+    const source = workflow({ maxItems: 1, windowExecution: { ...DEFAULT_WINDOW_LOOP, retryCount: 2 } })
+    const graph: WorkflowGraph = { ...source, aiRecovery: true, nodes: source.nodes.map(node => node.id !== 'click' ? node : {
+      ...node, type: 'page-action', config: { type: 'page-action', steps: [{ type: 'click', selector: '#submit' }] },
+    }) }
+    const state = await runBrowser(graph, parent, handlers)
+    expect(calls.filter(call => call === 'A:click:#submit')).toHaveLength(1)
+    expect(state.outputs.loop?.loopResults).toMatchObject([{ index: 0, status: 'failed', attempts: 1 }])
+    expect(state.logs.some(log => log.message.includes('停止整轮重试'))).toBe(true)
+  })
+
   it('cancels an approval wait with every window already closed', async () => {
     const controller = new AbortController()
     const scanned = deferred()

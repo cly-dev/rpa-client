@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { WorkflowGraph, WorkflowLlmConfig } from './types.ts'
-import { ServiceAuthExpiredError, clearServiceLlmConfigCache, loadServiceLlmConfigs, withServiceLlms } from './service-llms.ts'
+import { ServiceAuthExpiredError, clearServiceLlmConfigCache, loadServiceLlmConfigs, resolveReferencedServiceLlms, withServiceLlms } from './service-llms.ts'
 
 const config: WorkflowLlmConfig = {
   id: 'model/one', name: '服务端模型', enabled: true, model: 'test-model',
@@ -54,6 +54,16 @@ describe('service AI configs', () => {
     expect(runtime.llm?.apiKey).toBe('header.payload.signature')
     expect(runtime.llms?.map(item => item.id)).toEqual(['model/one'])
     expect(graph.llm?.apiKey).toBe('old-secret')
+  })
+
+  it('loads the workflow recovery model by ID when it is missing from the catalog', async () => {
+    const selected = { ...config, id: 'restore/selected' }
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ code: 0, data: selected }))
+    vi.stubGlobal('fetch', fetchMock)
+    const graph: WorkflowGraph = { workflowId: 'wf', name: 'test', version: 2, entryNodeId: 'start', nodes: [], edges: [], aiRecovery: true, aiRecoveryModelId: selected.id }
+    const { configs } = await resolveReferencedServiceLlms('https://service.test', 'test-token', [config], [graph])
+    expect(configs.map(model => model.id)).toEqual([config.id, selected.id])
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('https://service.test/llm-configs/restore%2Fselected', expect.objectContaining({ headers: { Authorization: 'Bearer test-token' } }))
   })
 
   it('does not create a model proxy without an authenticated session', () => {

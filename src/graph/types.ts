@@ -548,7 +548,10 @@ export interface WorkflowGraph {
   readonly entryNodeId: string
   readonly nodes: readonly WorkflowNode[]
   readonly edges: readonly WorkflowEdge[]
+  /** Applies to supported nodes throughout a run. Undefined preserves legacy node settings. */
+  readonly aiRecovery?: boolean
   readonly webhook?: WorkflowWebhookConfig
+  readonly aiRecoveryModelId?: string
   readonly context?: WorkflowContextDefinition
   readonly llm?: WorkflowLlmConfig
   readonly llms?: readonly WorkflowLlmConfig[]

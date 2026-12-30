@@ -111,6 +111,7 @@ export async function executeWindowLoop(
     const runItem = async (result: ItemResult): Promise<void> => {
       const prefix = `第 ${result.index + 1}/${items.length} 轮`
       let approvalReached = false
+      let replayUnsafe = false
       for (let attempt = 1; attempt <= windows.retryCount + 1; attempt += 1) {
         const item = structuredClone(items[result.index] ?? null)
         const itemContext = structuredClone(snapshot)
@@ -160,6 +161,7 @@ export async function executeWindowLoop(
               })
               signal?.throwIfAborted()
               scopes.set(result.index, iterationScope(itemContext, state))
+              if (state.preventReplay) replayUnsafe = true
               if (state.suspendedApproval) {
                 approvalReached = true
                 prompt = state.suspendedApproval
@@ -182,7 +184,7 @@ export async function executeWindowLoop(
                 }
               }
             } catch (error) {
-              if (node.config.onItemError === 'stop' && (approvalReached || attempt > windows.retryCount)) stopDispatch = true
+              if (node.config.onItemError === 'stop' && (approvalReached || replayUnsafe || attempt > windows.retryCount)) stopDispatch = true
               throw error
             } finally {
               signal?.removeEventListener('abort', cancel)
@@ -204,7 +206,8 @@ export async function executeWindowLoop(
         } catch (error) {
           signal?.throwIfAborted()
           result.error = safeErrorMessage(error)
-          if (approvalReached || attempt > windows.retryCount) break
+          if (replayUnsafe) report([log(`${prefix}已尝试写入页面，停止整轮重试以防重复操作`)])
+          if (approvalReached || replayUnsafe || attempt > windows.retryCount) break
           report([log(`${prefix}第 ${attempt} 次尝试失败：${result.error}`)])
         }
       }

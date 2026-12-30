@@ -67,11 +67,13 @@ export interface ListRowAiModelLookup {
   readonly notFoundIds: readonly string[]
 }
 
-/** Confirm an explicit list action selection by ID when the paginated catalog omitted it. */
-export async function resolveListRowAiFillModels(baseUrl: string, token: string, configs: readonly WorkflowLlmConfig[], graphs: readonly WorkflowGraph[]): Promise<{ configs: readonly WorkflowLlmConfig[]; lookup?: ListRowAiModelLookup }> {
+/** Confirm explicitly selected recovery and list-fill models when the catalog omitted them. */
+export async function resolveReferencedServiceLlms(baseUrl: string, token: string, configs: readonly WorkflowLlmConfig[], graphs: readonly WorkflowGraph[]): Promise<{ configs: readonly WorkflowLlmConfig[]; lookup?: ListRowAiModelLookup }> {
   const availableIds = new Set(configs.map(config => config.id))
   const missingIds = new Set<string>()
   for (const graph of graphs) {
+    const recoveryId = graph.aiRecoveryModelId?.trim()
+    if (graph.aiRecovery === true && recoveryId && !availableIds.has(recoveryId)) missingIds.add(recoveryId)
     for (const node of graph.nodes) {
       if (node.config.type !== 'list-row-action') continue
       for (const action of node.config.matchedActions) {

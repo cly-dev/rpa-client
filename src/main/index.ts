@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { hostname } from 'node:os'
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { parseWorkflow } from '@graph/parse.ts'
-import { RPA_SERVICE_URL, ServiceAuthExpiredError, clearServiceLlmConfigCache, loadServiceLlmConfigs, resolveListRowAiFillModels, withServiceLlms } from '@graph/service-llms.ts'
+import { RPA_SERVICE_URL, ServiceAuthExpiredError, clearServiceLlmConfigCache, loadServiceLlmConfigs, resolveReferencedServiceLlms, withServiceLlms } from '@graph/service-llms.ts'
 import { approvalReviewResult, approvalReviewFromPrompt, readReviewResult } from '../graph/approval-review.ts'
 import type { ApprovalDecision, ApprovalPrompt, JsonValue, WorkflowGraph, WorkflowNode } from '@graph/types.ts'
 import { runBrowser, type BrowserRunOptions } from '@runner/browser-run.ts'
@@ -82,7 +82,7 @@ app.whenReady().then(() => {
     if (!token) throw new Error('请先登录')
     try {
       const catalog = await loadServiceLlmConfigs(RPA_SERVICE_URL, token, { refresh })
-      const { configs, lookup } = await resolveListRowAiFillModels(RPA_SERVICE_URL, token, catalog, graphs)
+      const { configs, lookup } = await resolveReferencedServiceLlms(RPA_SERVICE_URL, token, catalog, graphs)
       return { configs, token, lookup }
     }
     catch (error) {

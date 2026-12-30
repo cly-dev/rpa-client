@@ -300,6 +300,8 @@ export function parseWorkflow(value: unknown, depth = 0): ParseResult {
         entryNodeId: asString(value.entryNodeId, 'entryNodeId'),
         nodes,
         edges,
+        ...(typeof value.aiRecovery === 'boolean' ? { aiRecovery: value.aiRecovery } : {}),
+        ...(typeof value.aiRecoveryModelId === 'string' && value.aiRecoveryModelId.trim() ? { aiRecoveryModelId: value.aiRecoveryModelId.trim() } : {}),
         webhook: isRecord(value.webhook) ? {
           url: typeof value.webhook.url === 'string' ? value.webhook.url : '',
           destinations: Array.isArray(value.webhook.destinations) ? value.webhook.destinations.filter(isRecord).map(item => ({

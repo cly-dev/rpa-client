@@ -52,6 +52,7 @@ import { RunPanel } from './RunPanel.tsx'
 import { VariablesPanel } from './VariablesPanel.tsx'
 import { BrowserModePicker } from './BrowserModePicker.tsx'
 import { ContextPanel } from './ContextPanel.tsx'
+import { WorkflowRecoverySettings } from './WorkflowRecoverySettings.tsx'
 import { WorkbenchHome, type WorkflowListViewState } from './WorkbenchHome.tsx'
 import { WorkflowVersionHistory } from './WorkflowVersionHistory.tsx'
 import { flowNodeRunGraph, forwardNodeRunGraph, initialNodeRunMode, isolatedNodeRunGraph, prefixToNode, type NodeRunMode } from './node-run-graph.ts'
@@ -231,6 +232,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
   const pickerInputsByWorkflow = useRef<Record<string, boolean>>({})
   const [contextOpen, setContextOpen] = useState(false)
   const [webhookOpen, setWebhookOpen] = useState(false)
+  const [recoveryOpen, setRecoveryOpen] = useState(false)
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false)
   const [recordDialogOpen, setRecordDialogOpen] = useState(false)
   const [recordUrl, setRecordUrl] = useState('')
@@ -1269,6 +1271,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
               <button type="button" onClick={() => { setToolbarMenuOpen(false); void save() }}>保存草稿</button>
               <button type="button" disabled={arranging} onClick={() => { setToolbarMenuOpen(false); void formatCanvas() }}>{arranging ? '正在排布…' : '自动排布'}</button>
               <button type="button" onClick={() => { setToolbarMenuOpen(false); setWebhookOpen(true) }}>Webhook 通知设置</button>
+              <button type="button" onClick={() => { setToolbarMenuOpen(false); setRecoveryOpen(true) }}>流程 AI 修正{graph.aiRecovery === true ? ' · 已启用' : ''}</button>
               <hr />
               <button type="button" onClick={() => { setToolbarMenuOpen(false); workflowJsonInputRef.current?.click() }}>导入流程 JSON</button>
               <button type="button" onClick={() => { setToolbarMenuOpen(false); downloadJson(graph, `${safeJsonFilename(graph.name)}.json`); setNotice('流程 JSON 已导出') }}>导出流程 JSON</button>
@@ -1284,6 +1287,7 @@ export function Studio({ currentUser, onLogout }: { currentUser: AuthUser; onLog
       <div className="workspace">
         {contextOpen ? <div className="context-overlay" role="presentation" onClick={() => { setContextOpen(false) }}><ContextPanel context={graph.context ?? { inputs: [], variables: [] }} onChange={context => { setGraph(current => ({ ...current, context })) }} onClose={() => { setContextOpen(false) }} /></div> : null}
         {webhookOpen ? <WebhookSettings value={graph.webhook} workflowName={graph.name} onChange={webhook => { setGraph(current => ({ ...current, webhook })) }} onClose={() => { setWebhookOpen(false) }} /> : null}
+        {recoveryOpen ? <WorkflowRecoverySettings graph={graph} models={serviceLlms} onChange={patch => { setGraph(current => ({ ...current, ...patch })) }} onClose={() => { setRecoveryOpen(false) }} /> : null}
         <Palette />
         <VariablesPanel graph={graph} subflows={editorSubflows} outputs={run?.outputs} inputs={run?.inputs} variables={run?.variables} page={pageEnvironment ?? run?.page} />
         <div className="canvas-shell" ref={canvasRef} onDragOver={event => { event.preventDefault() }} onDrop={onDrop}>

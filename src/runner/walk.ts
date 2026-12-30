@@ -82,6 +82,8 @@ export interface RunState {
   readonly debugBrowser?: { readonly opened: boolean; readonly message?: string }
   readonly windowLoops?: Readonly<Record<string, WindowLoopProgress>>
   readonly suspendedApproval?: ApprovalPrompt
+  /** A page mutation has been attempted, so replaying the run can repeat it. */
+  readonly preventReplay?: boolean
   readonly logs: readonly RunLogLine[]
 }
 
@@ -103,6 +105,7 @@ export interface StepResult {
   readonly status?: NodeRunStatus
   readonly approval?: ApprovalPrompt
   readonly stopWorkflow?: boolean
+  readonly preventReplay?: boolean
 }
 
 export async function walkGraph(

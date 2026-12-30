@@ -3,14 +3,14 @@ import type { AddressInfo } from 'node:net'
 import { expect, it, vi } from 'vitest'
 import { createEdge, createNode } from '@graph/mutate.ts'
 import { parseWorkflow } from '@graph/parse.ts'
-import type { PageActionConfig, WaitConfig, WorkflowGraph } from '@graph/types.ts'
+import type { ExtractConfig, ListRowActionConfig, PageActionConfig, WaitConfig, WorkflowGraph } from '@graph/types.ts'
 import { runBrowser, type BrowserDriver } from './browser-run.ts'
 import { createLazyBrowserDriver } from '../main/lazy-browser-driver.ts'
 import { createHttpOnlyDriver, openPlaywrightSession } from './playwright-driver.ts'
 
 const baseUrl = 'https://example.test/work'
 
-function workflow(config: PageActionConfig | WaitConfig, url = baseUrl, timeoutMs = 300): WorkflowGraph {
+function workflow(config: PageActionConfig | WaitConfig | ExtractConfig | ListRowActionConfig, url = baseUrl, timeoutMs = 300): WorkflowGraph {
   const start = { ...createNode('start', { x: 0, y: 0 }), config: { type: 'start' as const, url } }
   const node = { ...createNode(config.type, { x: 100, y: 0 }), config, execution: { timeoutMs, maxAttempts: 3, onError: 'human-handoff' as const } }
   const end = createNode('end', { x: 200, y: 0 })
@@ -26,6 +26,67 @@ const baseDriver: BrowserDriver = {
   currentUrl: () => baseUrl,
 }
 const handlers = { onUpdate() {}, async wait() {} }
+
+it('uses the selected workflow model for wait recovery and honors explicit off on legacy nodes', async () => {
+  const source = workflow({ type: 'wait', mode: 'visible', ms: 250, selector: '#ready', aiRecovery: true })
+  const chosen = { ...source.llm!, id: 'recovery-model', name: '修正模型' }
+  const parsed = parseWorkflow({ ...source, aiRecovery: true, aiRecoveryModelId: chosen.id, llms: [source.llm, chosen] })
+  if (!parsed.ok) throw new Error(parsed.error)
+  const recoverPageTarget = vi.fn<NonNullable<BrowserDriver['recoverPageTarget']>>(async () => {})
+  const waitForCondition = vi.fn(async () => { throw new Error('等待元素超时') })
+  const driver = { ...baseDriver, waitForCondition, recoverPageTarget }
+  expect((await runBrowser(parsed.graph, driver, handlers)).status).toBe('succeeded')
+  expect(recoverPageTarget.mock.calls[0]?.[1].id).toBe(chosen.id)
+  const disabled = parseWorkflow({ ...parsed.graph, aiRecovery: false })
+  if (!disabled.ok) throw new Error(disabled.error)
+  expect((await runBrowser(disabled.graph, driver, handlers)).status).toBe('failed')
+  const unavailable = await runBrowser({ ...parsed.graph, aiRecoveryModelId: 'removed' }, driver, handlers)
+  expect(unavailable.status).toBe('failed')
+  expect(unavailable.logs.some(line => line.message.includes('ID：removed'))).toBe(true)
+  expect(recoverPageTarget).toHaveBeenCalledOnce()
+})
+
+it('retries only the failed read and keeps the extracted output name', async () => {
+  const extract = vi.fn<BrowserDriver['extract']>()
+    .mockRejectedValueOnce(new Error('找不到抽取区域'))
+    .mockResolvedValueOnce('读取结果')
+  const recoverPageTarget = vi.fn<NonNullable<BrowserDriver['recoverPageTarget']>>(async () => ({ selector: '#updated-area' }))
+  const source = workflow({ type: 'extract', mode: 'text', selector: '#old-area', outputName: 'textResult' })
+  const state = await runBrowser({ ...source, aiRecovery: true }, { ...baseDriver, extract, recoverPageTarget }, handlers)
+  expect(state.status).toBe('succeeded')
+  expect(state.outputs[source.nodes[1]!.id]).toEqual({ textResult: '读取结果' })
+  expect(extract.mock.calls.map(([selector]) => selector)).toEqual(['#old-area', '#updated-area'])
+  expect(recoverPageTarget.mock.calls[0]?.[0]).toMatchObject({ target: 'read', selector: '#old-area' })
+})
+
+it.skipIf(process.env.RPA_BROWSER_INTEGRATION !== '1').each([false, true])('rescans matching rows only before a list action is dispatched (%s)', async alreadyWrote => {
+  const row = '<div class="row"><span class="sku">A</span><button id="save" onclick="document.querySelector(\'#count\').textContent += \'1\'">提交</button></div>'
+  const markup = `<meta charset="utf-8"><div id="count"></div>
+    <button id="reveal" onclick="document.getElementById('rows').hidden = false">加载完成</button>
+    <div id="rows"${alreadyWrote ? '' : ' hidden'}>${alreadyWrote ? row : ''}</div>
+    <script>document.getElementById('reveal').onclick = () => { document.getElementById('rows').innerHTML = ${JSON.stringify(row)}; document.getElementById('rows').hidden = false }</script>`
+  const config: ListRowActionConfig = {
+    type: 'list-row-action', containerSelector: '#rows', rowSelector: '.row', sourcePath: '',
+    source: { kind: 'literal', value: alreadyWrote ? [{ sku: 'A' }, { sku: 'B' }] : [{ sku: 'A' }] },
+    matchFields: [{ rowSelector: '.sku', dataPath: 'sku', matchMode: 'exact', readMode: 'text' }],
+    matchedActions: [{ type: 'click', selector: 'button' }],
+    unmatchedMode: 'keep', deleteSelector: '', waitAfterDeleteMs: 0, maxDeleteCount: 0,
+    missingMatchAction: 'stop', duplicateMatchAction: 'first', emptySourceAction: 'stop', outputName: 'result',
+  }
+  const source = workflow(config, `data:text/html;charset=utf-8,${encodeURIComponent(markup)}`, 1_500)
+  const session = await openPlaywrightSession({ headless: true })
+  try {
+    const recoverPageTarget = vi.fn<NonNullable<BrowserDriver['recoverPageTarget']>>(async request => {
+      expect(request).toMatchObject({ selector: '#rows', target: 'list' })
+      await session.driver.click('#reveal')
+    })
+    const state = await runBrowser({ ...source, aiRecovery: true }, { ...session.driver, recoverPageTarget }, handlers)
+    expect(state.status, state.logs.at(-1)?.message).toBe(alreadyWrote ? 'failed' : 'succeeded')
+    expect(recoverPageTarget).toHaveBeenCalledTimes(alreadyWrote ? 0 : 1)
+    expect(await session.driver.extract('#count')).toBe('1')
+    expect(state.preventReplay).toBe(true)
+  } finally { await session.close() }
+}, 15_000)
 
 it('starts AI recovery on the first wait error and continues the same run', async () => {
   const parsed = parseWorkflow(workflow({ type: 'wait', mode: 'visible', ms: 250, selector: '#ready', aiRecovery: true }))
@@ -51,7 +112,7 @@ it('starts AI recovery on the first wait error and continues the same run', asyn
 })
 
 it('repairs a failed click before dispatch and keeps earlier and later steps in order', async () => {
-  const config: PageActionConfig = { type: 'page-action', aiRecovery: true, refreshOnRetry: true, steps: [
+  const config: PageActionConfig = { type: 'page-action', refreshOnRetry: true, steps: [
     { type: 'click', selector: '#open' },
     { type: 'click', selector: '#option' },
     { type: 'click', selector: '#next' },
@@ -63,7 +124,7 @@ it('repairs a failed click before dispatch and keeps earlier and later steps in 
     expect(request).toMatchObject({ target: 'click', selector: '#option' })
     return async () => { actions.push('click recovered #option') }
   })
-  const state = await runBrowser(workflow(config), {
+  const state = await runBrowser({ ...workflow(config), aiRecovery: true }, {
     ...baseDriver, recoverPageTarget, reloadPage,
     async preparePageClick(selector) {
       if (selector === '#option') {
@@ -106,6 +167,7 @@ it('stops when an already dispatched click reports an error', async () => {
     ...baseDriver, recoverPageTarget, reloadPage, async preparePageClick() { return dispatch },
   }, handlers)
   expect(state.status).toBe('failed')
+  expect(state.preventReplay).toBe(true)
   expect(dispatch).toHaveBeenCalledOnce()
   expect(recoverPageTarget).not.toHaveBeenCalled()
   expect(reloadPage).not.toHaveBeenCalled()

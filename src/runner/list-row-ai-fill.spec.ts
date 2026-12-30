@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createEdge, createNode } from '@graph/mutate.ts'
 import { parseWorkflow } from '@graph/parse.ts'
-import { clearServiceLlmConfigCache, loadServiceLlmConfigs, resolveListRowAiFillModels, withServiceLlms } from '@graph/service-llms.ts'
+import { clearServiceLlmConfigCache, loadServiceLlmConfigs, resolveReferencedServiceLlms, withServiceLlms } from '@graph/service-llms.ts'
 import { validateGraph } from '@graph/validate.ts'
 import { DEFAULT_WINDOW_LOOP } from '@graph/window-loop.ts'
 import type { ListRowActionConfig, WorkflowGraph } from '@graph/types.ts'
@@ -96,7 +96,7 @@ it('resolves an explicit model omitted by the catalog and uses it in every windo
     .mockResolvedValueOnce(Response.json({ code: 0, data: selected }))
   vi.stubGlobal('fetch', mockFetch)
   const catalog = await loadServiceLlmConfigs(base, token)
-  const { configs } = await resolveListRowAiFillModels(base, token, catalog, [persisted.graph, persisted.graph])
+  const { configs } = await resolveReferencedServiceLlms(base, token, catalog, [persisted.graph, persisted.graph])
   const graph = withServiceLlms(persisted.graph, configs, token, base)
   const generateListAiFill = vi.fn<NonNullable<BrowserDriver['generateListAiFill']>>(async () => [{ row: 1, value: 1 }])
   const state = await runBrowser(graph, {
@@ -137,7 +137,7 @@ it.each([
   const catalog = [source.llm!, { ...source.llm!, id: 'configured', enabled, name: '填值模型' }]
   const mockFetch = vi.fn().mockResolvedValue(Response.json({ code: 40411 }, { status: 404 }))
   vi.stubGlobal('fetch', mockFetch)
-  const { configs, lookup } = await resolveListRowAiFillModels(base, token, catalog, checked ? [source] : [])
+  const { configs, lookup } = await resolveReferencedServiceLlms(base, token, catalog, checked ? [source] : [])
   expect(mockFetch).toHaveBeenCalledTimes(checked && llmId === 'unavailable' ? 1 : 0)
   const graph = withServiceLlms(source, configs, token, base)
   const generateListAiFill = vi.fn()

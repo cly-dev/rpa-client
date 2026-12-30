@@ -4,7 +4,7 @@ import { emptyTaskGraph } from '@graph/parallel-structure.ts'
 import { expandSubflows } from '@graph/expand-subflows.ts'
 import { completeOverwriteOutput } from '@graph/output-saving.ts'
 import { nodeOutputDefinitions as nodeDataOutputs, availableVariableNames, nodeVariableNames, loopScopeVariableNames } from '@graph/workflow-variables.ts'
-import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { approvalOutputName, validApprovalOutputName } from '@graph/approval-outputs.ts'
 import { NODE_CATALOG, newId } from '@graph/catalog.ts'
 import { validateGraph, validatePublishConnections } from '@graph/validate.ts'
@@ -366,7 +366,6 @@ function ConfigFields({
             <label>目标元素<div className="picker-field"><input value={selectorText(config.selector)} onChange={event => { onChange({ ...config, selector: event.target.value }) }} placeholder="点击拾取，或填写 CSS 选择器" /><button type="button" onClick={() => { onPick('selector') }}>拾取元素</button></div></label>
             <label>最大等待时间（毫秒）<ClearableNumberInput min={1} value={config.ms} onChange={event => { onChange({ ...config, ms: Math.max(1, Number(event.target.value)) }) }} /></label>
             <p className="properties-hint">流程会停在此节点，直到元素{mode === 'visible' ? '出现且可见' : '隐藏或从页面移除'}；超过最大等待时间后按节点失败策略处理。</p>
-            <AiPageRecoverySetting checked={config.aiRecovery === true} onChange={aiRecovery => onChange({ ...config, aiRecovery })} />
           </>}
         </div>
       }
@@ -564,8 +563,7 @@ function ConfigFields({
     }
     case 'page-action':
       return <>
-        <AiPageRecoverySetting checked={config.aiRecovery === true} onChange={aiRecovery => onChange({ ...config, aiRecovery })} pageAction />
-        {!config.aiRecovery ? <div className="page-retry-setting">
+        {!(graph.aiRecovery ?? config.aiRecovery) ? <div className="page-retry-setting">
           <label className="page-retry-toggle">
             页面异常时刷新后重试
             <input type="checkbox" role="switch" checked={config.refreshOnRetry === true}
@@ -716,24 +714,6 @@ function outputVariableNames(graph: WorkflowGraph, nodeId: string, subflowNames:
 
 function ApiPairSection({ title, items, add, edit, remove }: { title: string; items: readonly { name: string; value: string }[]; add: () => void; edit: (index: number, value: { name: string; value: string }) => void; remove: (index: number) => void }): ReactNode {
   return <div className="api-form-section"><div className="api-form-heading"><strong>{title}</strong><button type="button" onClick={add}>＋添加</button></div>{items.length === 0 ? <p className="api-empty-hint">暂无配置</p> : items.map((item, index) => <div className="api-pair-row" key={`${title}-${index}`}><input value={item.name} placeholder="名称" onChange={event => { edit(index, { ...item, name: event.target.value }) }} /><input value={item.value} placeholder="值，可写 {{变量名}}" onChange={event => { edit(index, { ...item, value: event.target.value }) }} /><button type="button" onClick={() => { remove(index) }}>删除</button></div>)}</div>
-}
-
-function AiPageRecoverySetting({ checked, onChange, pageAction = false }: {
-  checked: boolean
-  onChange: (checked: boolean) => void
-  pageAction?: boolean
-}): ReactNode {
-  const helpId = useId()
-  return <div className="page-retry-setting">
-    <label className="page-retry-toggle">
-      AI 修正并继续
-      <input type="checkbox" role="switch" checked={checked} aria-describedby={helpId}
-        onChange={event => onChange(event.target.checked)} />
-    </label>
-    <p id={helpId}>{pageAction
-      ? '等待或点击定位失败后，默认 AI 在当前页面尝试修正一次。点击后的等待可继续，已发出的动作不会重做。'
-      : '元素等待失败后，默认 AI 根据当前页面状态尝试修正一次，成功后继续流程。'}</p>
-  </div>
 }
 
 function PageActionEditor({ graph, nodeId, steps, onChange, onPick }: { graph: WorkflowGraph; nodeId: string; steps: readonly PageActionStep[]; onChange: (steps: readonly PageActionStep[]) => void; onPick: (field: PickerField, stepIndex?: number) => void }): ReactNode {
