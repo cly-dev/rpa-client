@@ -2,12 +2,16 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { DryRunState } from '../runner/dry-run.ts'
 import type { ApprovalPrompt, JsonValue, WorkflowGraph } from '../graph/types.ts'
 import type { ClientScheduleRule } from '../main/schedule-clock.ts'
+import type { AuthSessionResult } from '../shared/service-auth.ts'
 
 const studio = {
   previewTimeoutScreenshot: (name: string) => ipcRenderer.invoke('diagnostics:preview-screenshot', name) as Promise<string>,
+  loginService: (username: string, password: string) => ipcRenderer.invoke('auth:login', username, password) as Promise<AuthSessionResult>,
+  ensureServiceSession: (rejectedToken?: string) => ipcRenderer.invoke('auth:ensure', rejectedToken) as Promise<AuthSessionResult>,
+  logoutService: () => ipcRenderer.invoke('auth:logout') as Promise<void>,
   setServiceToken: (token?: string) => ipcRenderer.invoke('auth:set-token', token) as Promise<{ ok: true }>,
-  onAuthExpired: (callback: (token: string) => void) => {
-    const listen = (_event: unknown, token: string): void => { callback(token) }
+  onAuthExpired: (callback: (token?: string) => void) => {
+    const listen = (_event: unknown, token?: string): void => { callback(token) }
     ipcRenderer.on('auth:expired', listen)
     return () => { ipcRenderer.removeListener('auth:expired', listen) }
   },

@@ -23,6 +23,10 @@ import type { RecordedPageEvent } from '@runner/recording.ts'
 import { mergePickerRunState, pendingPickerSteps } from './picker-progress.ts'
 import { checkBrowserReadiness } from '@runner/browser-readiness.ts'
 import { ClientScheduleClock, type ClientScheduleRule } from './schedule-clock.ts'
+import { ServiceSession } from './service-session.ts'
+import { secureSessionFile } from './secure-session-file.ts'
+import { authenticatedDriver } from './authenticated-driver.ts'
+import { currentAuthUser, logoutAuthSession, requestAuthRefresh, requestPmsLogin, revokeAuthRefresh } from '../shared/service-auth.ts'
 
 function resolveLlmEndpoint(baseUrl?: string, chatPath?: string): string {
   const path = (chatPath?.trim() || '/v1/chat/completions')
@@ -65,12 +69,54 @@ function createWindow(): void {
   }
 }
 
-app.whenReady().then(() => {
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    const window = BrowserWindow.getAllWindows().find(item => item.getTitle() === 'RPA 工作室')
+    if (window?.isMinimized()) window.restore()
+    window?.focus()
+  })
+  void app.whenReady().then(startApplication).catch(error => {
+    console.error(error)
+    app.quit()
+  })
+}
+
+function startApplication(): void {
   void workflowFiles.prune().catch(() => undefined)
   const fileMaintenance = setInterval(() => { void workflowFiles.prune().catch(() => undefined) }, 60 * 60 * 1000)
   fileMaintenance.unref()
   app.once('before-quit', () => clearInterval(fileMaintenance))
   const serviceTokens = new WeakMap<object, string>()
+  const serviceUrl = new URL(RPA_SERVICE_URL)
+  const renewable = serviceUrl.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(serviceUrl.hostname)
+  const auth = new ServiceSession({
+    ...secureSessionFile(join(app.getPath('userData'), 'rpa-login.enc'), RPA_SERVICE_URL),
+    login: (username, password) => requestPmsLogin(username, password, renewable),
+    refresh: requestAuthRefresh,
+    validate: currentAuthUser,
+    revoke: revokeAuthRefresh,
+    logout: logoutAuthSession,
+  })
+  ipcMain.handle('auth:login', async (event, username: unknown, password: unknown) => {
+    if (typeof username !== 'string' || typeof password !== 'string') throw new Error('账号或密码格式无效')
+    const result = await auth.login(username, password)
+    if (result.status === 'authenticated') {
+      serviceTokens.delete(event.sender)
+      clearServiceLlmConfigCache()
+    }
+    return result
+  })
+  ipcMain.handle('auth:ensure', (_event, rejectedToken: unknown) => {
+    return auth.ensure(typeof rejectedToken === 'string' ? rejectedToken : undefined)
+  })
+  ipcMain.handle('auth:logout', async (event) => {
+    const legacyToken = serviceTokens.get(event.sender)
+    serviceTokens.delete(event.sender)
+    clearServiceLlmConfigCache()
+    await Promise.all([auth.logout(), legacyToken ? logoutAuthSession(legacyToken) : undefined])
+  })
   ipcMain.handle('auth:set-token', (event, raw: unknown) => {
     if (raw === undefined) { serviceTokens.delete(event.sender); clearServiceLlmConfigCache(); return { ok: true } }
     if (typeof raw !== 'string' || !/^[^.]+\.[^.]+\.[^.]+$/.test(raw)) throw new Error('登录会话无效')
@@ -78,20 +124,35 @@ app.whenReady().then(() => {
     return { ok: true }
   })
   const loadMainServiceLlms = async (event: IpcMainInvokeEvent, graphs: readonly WorkflowGraph[], refresh = false) => {
-    const token = serviceTokens.get(event.sender)
-    if (!token) throw new Error('请先登录')
-    try {
-      const catalog = await loadServiceLlmConfigs(RPA_SERVICE_URL, token, { refresh })
-      const { configs, lookup } = await resolveReferencedServiceLlms(RPA_SERVICE_URL, token, catalog, graphs)
-      return { configs, token, lookup }
+    const result = await auth.ensure()
+    if (result.status === 'unavailable') throw new Error(result.message)
+    const token = result.status === 'authenticated' ? result.session.token : serviceTokens.get(event.sender)
+    if (!token) {
+      if (result.status === 'expired' && !event.sender.isDestroyed()) event.sender.send('auth:expired')
+      throw new Error('请先登录')
     }
-    catch (error) {
-      if (error instanceof ServiceAuthExpiredError) {
-        if (serviceTokens.get(event.sender) === token) serviceTokens.delete(event.sender)
-        clearServiceLlmConfigCache()
-        if (!event.sender.isDestroyed()) event.sender.send('auth:expired', token)
+    const identity = auth.identity
+    const currentToken = async (rejectedToken?: string): Promise<string> => {
+      if (!identity) {
+        if (!rejectedToken && token === serviceTokens.get(event.sender)) return token
+      } else if (identity === auth.identity) {
+        const next = await auth.ensure(rejectedToken)
+        if (next.status === 'unavailable') throw new Error(next.message)
+        if (next.status === 'authenticated' && identity === auth.identity) return next.session.token
       }
-      throw error
+      if (!event.sender.isDestroyed()) event.sender.send('auth:expired', rejectedToken ?? token)
+      throw new ServiceAuthExpiredError('登录已失效，请重新登录')
+    }
+    const load = async (accessToken: string) => {
+      const catalog = await loadServiceLlmConfigs(RPA_SERVICE_URL, accessToken, { refresh })
+      const { configs, lookup } = await resolveReferencedServiceLlms(RPA_SERVICE_URL, accessToken, catalog, graphs)
+      return { configs, token: accessToken, lookup, currentToken }
+    }
+    try { return await load(token) }
+    catch (error) {
+      if (!(error instanceof ServiceAuthExpiredError)) throw error
+      clearServiceLlmConfigCache()
+      return load(await currentToken(token))
     }
   }
   let session: PlaywrightSession | undefined
@@ -273,7 +334,7 @@ app.whenReady().then(() => {
     if (headless) await closeCurrentSession()
     const root = admit(payload.graph)
     const dependencies = Array.isArray(payload.subflows) ? payload.subflows.map(admit) : []
-    const { configs: serviceLlms, token: serviceToken, lookup: listRowAiModelLookup } = await loadMainServiceLlms(event, [root, ...dependencies], true)
+    const { configs: serviceLlms, token: serviceToken, lookup: listRowAiModelLookup, currentToken } = await loadMainServiceLlms(event, [root, ...dependencies], true)
     const graph = withServiceLlms(root, serviceLlms, serviceToken)
     const executionId = typeof payload.executionId === 'string' ? payload.executionId : undefined
     const resumeValue = typeof payload.resumeApproval === 'object' && payload.resumeApproval !== null ? payload.resumeApproval as { reviewResult?: unknown; nodeId?: unknown; decision?: unknown; comment?: unknown; approverId?: unknown; approverName?: unknown; decidedAt?: unknown } : undefined
@@ -317,7 +378,7 @@ app.whenReady().then(() => {
       session = opened
       return opened
     }, reuseCurrentPage ? session : undefined, runController?.signal)
-    const driver = lazy.driver
+    const driver = authenticatedDriver(lazy.driver, serviceToken, `${RPA_SERVICE_URL}/llm-configs/`, currentToken)
     if (!headless) {
       clearPageEnvironmentListener()
       const sender = event.sender
@@ -562,6 +623,9 @@ app.whenReady().then(() => {
     const reuseExistingBrowser = session !== undefined
     if (session === undefined) session = await openPlaywrightSession({ packaged: app.isPackaged })
     const picker = session
+    const pickerDriver = serviceLlms
+      ? authenticatedDriver(picker.driver, serviceLlms.token, `${RPA_SERVICE_URL}/llm-configs/`, serviceLlms.currentToken)
+      : picker.driver
     let preservePickerProgressOnError = false
     try {
       if (preparedGraph !== undefined && preparedGraph.nodes.length > 0) {
@@ -644,7 +708,7 @@ app.whenReady().then(() => {
             }
             const beforeStep = state
             emitPickerState(pickerPhase(state, 'running', `正在执行节点内前置步骤 ${stepIndex + 1}/${pickerContext.stepIndex}`))
-            const next = await runBrowser(runnable, picker.driver, {
+            const next = await runBrowser(runnable, pickerDriver, {
               onUpdate: next => { emitPickerState(mergePickerRunState(beforeStep, next)) },
               wait: ms => new Promise(resolve => { setTimeout(resolve, ms) }),
             }, { inputs, variables: state.variables, outputs: state.outputs, allowExistingPage: true })
@@ -678,7 +742,7 @@ app.whenReady().then(() => {
           }
           if (targetAction.config.steps.length === 0) state = pickerPhase(state, 'succeeded', '目标步骤之前没有节点内步骤，直接进入拾取')
         } else {
-          const next = await runBrowser(fullRunnable, picker.driver, {
+          const next = await runBrowser(fullRunnable, pickerDriver, {
             onUpdate: next => {
               emitPickerState(next)
             },
@@ -735,10 +799,7 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
-}).catch(error => {
-  console.error(error)
-  app.quit()
-})
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

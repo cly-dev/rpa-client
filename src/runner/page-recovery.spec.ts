@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest'
 import { createEdge, createNode } from '@graph/mutate.ts'
 import { parseWorkflow } from '@graph/parse.ts'
 import type { ExtractConfig, ListRowActionConfig, PageActionConfig, WaitConfig, WorkflowGraph } from '@graph/types.ts'
-import { runBrowser, type BrowserDriver } from './browser-run.ts'
+import { runBrowser, type BrowserDriver, type PreparedPageClick } from './browser-run.ts'
 import { createLazyBrowserDriver } from '../main/lazy-browser-driver.ts'
 import { createHttpOnlyDriver, openPlaywrightSession } from './playwright-driver.ts'
 
@@ -119,10 +119,14 @@ it('repairs a failed click before dispatch and keeps earlier and later steps in 
   ] }
   const actions: string[] = []
   const reloadPage = vi.fn()
-  const recoverPageTarget = vi.fn<NonNullable<BrowserDriver['recoverPageTarget']>>(async request => {
+  const recoverPageTarget = vi.fn<NonNullable<BrowserDriver['recoverPageTarget']>>(async (request, _llm, _signal, report) => {
     expect(actions).toEqual(['click #open', 'wait #option'])
     expect(request).toMatchObject({ target: 'click', selector: '#option' })
-    return async () => { actions.push('click recovered #option') }
+    report('修正后实际定位：#replacement')
+    return async beforeDispatch => {
+      beforeDispatch()
+      actions.push('click recovered #option')
+    }
   })
   const state = await runBrowser({ ...workflow(config), aiRecovery: true }, {
     ...baseDriver, recoverPageTarget, reloadPage,
@@ -131,20 +135,58 @@ it('repairs a failed click before dispatch and keeps earlier and later steps in 
         actions.push('wait #option')
         throw new Error('locator.click: Timeout exceeded')
       }
-      return async () => { actions.push(`click ${selector}`) }
+      return async beforeDispatch => {
+        beforeDispatch()
+        actions.push(`click ${selector}`)
+      }
     },
   }, handlers)
   expect(state.status).toBe('succeeded')
   expect(actions).toEqual(['click #open', 'wait #option', 'click recovered #option', 'click #next'])
+  expect(state.logs.map(log => log.message)).toEqual(expect.arrayContaining([
+    '页面步骤 2：原选择器：#option',
+    '页面步骤 2：修正后实际定位：#replacement',
+  ]))
   expect(recoverPageTarget).toHaveBeenCalledOnce()
   expect(reloadPage).not.toHaveBeenCalled()
+})
+
+it('runs AI repair when locator.evaluate times out before the click is sent', async () => {
+  const selector = '#combobox'
+  const config: PageActionConfig = { type: 'page-action', steps: [{ type: 'click', selector }] }
+  const sentClick = vi.fn()
+  const recoverPageTarget = vi.fn<NonNullable<BrowserDriver['recoverPageTarget']>>(async (_request, _llm, _signal, report) => {
+    expect(sentClick).not.toHaveBeenCalled()
+    report('修正后实际定位（沿用原选择器，重新等待）：#combobox')
+    return async beforeDispatch => {
+      beforeDispatch()
+      sentClick()
+    }
+  })
+  const state = await runBrowser({ ...workflow(config), aiRecovery: true }, {
+    ...baseDriver, recoverPageTarget,
+    async preparePageClick() {
+      return async () => { throw new Error('locator.evaluate: Timeout 500ms exceeded') }
+    },
+  }, handlers)
+
+  expect(recoverPageTarget).toHaveBeenCalledExactlyOnceWith(
+    { selector, target: 'click', pageUrl: baseUrl, failure: 'timeout' },
+    expect.any(Object), expect.any(AbortSignal), expect.any(Function),
+  )
+  expect(sentClick).toHaveBeenCalledOnce()
+  expect(state.status).toBe('succeeded')
+  expect(state.logs.map(log => log.message)).toEqual(expect.arrayContaining([
+    '页面步骤 1：原选择器：#combobox',
+    '页面步骤 1：修正后实际定位（沿用原选择器，重新等待）：#combobox',
+  ]))
 })
 
 it('repairs a loading wait after a click without dispatching the click again', async () => {
   const config: PageActionConfig = { type: 'page-action', aiRecovery: true, steps: [
     { type: 'click', selector: '#submit', waitForLoading: true, loadingSelector: '#loading' },
   ] }
-  const dispatch = vi.fn(async () => {})
+  const dispatch = vi.fn<PreparedPageClick>(async beforeDispatch => { beforeDispatch() })
   const recoverPageTarget = vi.fn<NonNullable<BrowserDriver['recoverPageTarget']>>(async () => {})
   const state = await runBrowser(workflow(config), {
     ...baseDriver, recoverPageTarget,
@@ -160,7 +202,10 @@ it('stops when an already dispatched click reports an error', async () => {
   const config: PageActionConfig = { type: 'page-action', aiRecovery: true, refreshOnRetry: true, steps: [
     { type: 'click', selector: '#submit' },
   ] }
-  const dispatch = vi.fn(async () => { throw new Error('点击响应超时') })
+  const dispatch = vi.fn<PreparedPageClick>(async beforeDispatch => {
+    beforeDispatch()
+    throw new Error('点击响应超时')
+  })
   const recoverPageTarget = vi.fn()
   const reloadPage = vi.fn()
   const state = await runBrowser(workflow(config), {
@@ -168,6 +213,7 @@ it('stops when an already dispatched click reports an error', async () => {
   }, handlers)
   expect(state.status).toBe('failed')
   expect(state.preventReplay).toBe(true)
+  expect(state.logs.some(log => log.message.includes('点击已发出，跳过 AI 点击修正'))).toBe(true)
   expect(dispatch).toHaveBeenCalledOnce()
   expect(recoverPageTarget).not.toHaveBeenCalled()
   expect(reloadPage).not.toHaveBeenCalled()
@@ -188,6 +234,25 @@ it('cancels an in-flight repair before it can dispatch a click', async () => {
   }, handlers, { signal: controller.signal })).rejects.toThrow('本次运行已取消')
   expect(click).not.toHaveBeenCalled()
 })
+
+it.skipIf(process.env.RPA_BROWSER_INTEGRATION !== '1')('checks that the prepared target still matches before marking a browser click as sent', async () => {
+  const markup = `<button id="replace" onclick="document.querySelector('#target').replaceWith(document.querySelector('#target').cloneNode(true))">Replace</button>
+    <button id="target" onclick="document.querySelector('#result').textContent += 'clicked'">Target</button>
+    <output id="result"></output>`
+  const session = await openPlaywrightSession({ headless: true })
+  const markDispatch = vi.fn()
+  try {
+    await session.driver.openPage(`data:text/html;charset=utf-8,${encodeURIComponent(markup)}`)
+    const prepared = await session.driver.preparePageClick!('#target', 1_500)
+    await session.driver.click('#replace')
+    await expect(prepared(markDispatch)).rejects.toThrow('已确认的点击目标发生变化')
+    expect(markDispatch).not.toHaveBeenCalled()
+    const recovered = await session.driver.preparePageClick!('#target', 1_500)
+    await recovered(markDispatch)
+    expect(markDispatch).toHaveBeenCalledOnce()
+    expect(await session.driver.extract('#result')).toBe('clicked')
+  } finally { await session.close() }
+}, 15_000)
 
 it.skipIf(process.env.RPA_BROWSER_INTEGRATION !== '1').each(['retry', 'scoped', 'wait'] as const)('logs the original selector and the locator used in recovery (%s)', async action => {
   let modelCalls = 0

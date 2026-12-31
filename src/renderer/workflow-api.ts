@@ -1,7 +1,7 @@
 import { workflowCalls } from '@graph/parallel-tasks.ts'
 import type { ApprovalPrompt, JsonValue, WorkflowGraph, WorkflowLlmConfig } from '@graph/types.ts'
 import { RPA_SERVICE_URL } from '@graph/service-llms.ts'
-import { authToken, expireAuthSession } from './auth.ts'
+import { authSessionRevision, ensureAuthSession, expireAuthSession } from './auth.ts'
 
 export { RPA_SERVICE_URL }
 
@@ -219,35 +219,43 @@ export function clearWorkflowApiCache(): void {
 }
 
 async function request<T>(baseUrl: string, resource: 'workflows' | 'workspaces' | 'llm-configs' | 'lists' | 'executions' | 'approvals' | 'webhooks' | 'schedules' | 'dashboard', path: string, init?: RequestInit): Promise<T> {
-  let response: Response
-  const token = authToken()
-  if (!token) {
-    expireAuthSession()
-    clearWorkflowApiCache()
-    throw new Error('请先登录')
-  }
-  try {
-    response = await fetch(endpoint(baseUrl, resource, path), {
-      ...init,
-      headers: { 'Content-Type': 'application/json', ...init?.headers, Authorization: `Bearer ${token}` },
-    })
-  } catch {
-    throw new Error(`无法连接 RPA 服务：${baseUrl}。请确认后端已启动，并检查服务地址。`)
-  }
-  let body: ApiEnvelope<T>
-  try { body = await response.json() as ApiEnvelope<T> }
-  catch {
-    if (response.status === 401) {
-      expireAuthSession(token)
-      clearWorkflowApiCache()
+  const revision = authSessionRevision()
+  const session = await ensureAuthSession()
+  if (!session || revision !== authSessionRevision()) throw new Error('请先登录')
+  const url = endpoint(baseUrl, resource, path)
+  const send = async (token: string): Promise<{ response: Response; body?: ApiEnvelope<T> }> => {
+    let response: Response
+    try {
+      response = await fetch(url, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', ...init?.headers, Authorization: `Bearer ${token}` },
+      })
+    } catch {
+      throw new Error(`无法连接 RPA 服务：${baseUrl}。请确认后端已启动，并检查服务地址。`)
     }
-    throw new Error(`服务端返回无效响应（HTTP ${response.status}）`)
+    try { return { response, body: await response.json() as ApiEnvelope<T> } }
+    catch { return { response } }
   }
-  if (response.status === 401 || body.code === 40100) {
-    expireAuthSession(token)
-    clearWorkflowApiCache()
-    throw new Error(body.message || '登录已失效，请重新登录')
+
+  let token = session.token
+  let { response, body } = await send(token)
+  if (response.status === 401 || body?.code === 40100) {
+    const next = revision === authSessionRevision() ? await ensureAuthSession({ rejectedToken: token }) : undefined
+    if (next && next.token !== token && next.user.id === session.user.id && revision === authSessionRevision()) {
+      token = next.token
+      const retried = await send(token)
+      response = retried.response
+      body = retried.body
+    }
+    if (response.status === 401 || body?.code === 40100) {
+      if (revision === authSessionRevision()) {
+        expireAuthSession(token)
+        clearWorkflowApiCache()
+      }
+      throw new Error(body?.message || '登录已失效，请重新登录')
+    }
   }
+  if (!body) throw new Error(`服务端返回无效响应（HTTP ${response.status}）`)
   if (!response.ok || body.code !== 0) throw new Error(body.message || `请求失败（HTTP ${response.status}）`)
   return body.data
 }

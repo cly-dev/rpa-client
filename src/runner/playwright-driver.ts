@@ -1471,16 +1471,17 @@ function createDriver(page: Page, signal?: AbortSignal, diagnosticDirectory?: st
       await handle.dispose().catch(() => undefined)
       throw error
     }
-    return async actionSignal => {
+    return async (beforeDispatch, actionSignal) => {
       try {
         actionSignal?.throwIfAborted()
         checkPage(pageUrl)
         const clickDeadline = Date.now() + clickTimeoutMs
-        if (!await target.evaluate((current, prepared) => current === prepared, handle, { timeout: Math.min(clickTimeoutMs, 500) })) {
+        if (!await target.evaluate((current, prepared) => current === prepared, handle, { timeout: Math.max(1, clickDeadline - Date.now()) })) {
           throw new Error('已确认的点击目标发生变化')
         }
         actionSignal?.throwIfAborted()
         checkPage(pageUrl)
+        beforeDispatch()
         await handle.click({ timeout: Math.max(1, clickDeadline - Date.now()) })
         await waitAfterClick(pageUrl)
       } finally {

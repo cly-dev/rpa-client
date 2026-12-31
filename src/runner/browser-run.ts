@@ -133,7 +133,8 @@ export interface AiElementExtractRequest {
   readonly timeoutMs: number
 }
 
-export type PreparedPageClick = (signal?: AbortSignal) => Promise<void>
+/** The driver calls beforeDispatch immediately before sending the click. */
+export type PreparedPageClick = (beforeDispatch: () => void, signal?: AbortSignal) => Promise<void>
 type PageRecoveryResult = PreparedPageClick | { readonly selector: string } | void
 export interface PageRecoveryRequest {
   readonly selector: string
@@ -564,7 +565,7 @@ async function liveStep(
     const reason = safeErrorMessage(error)
     const failure = /歧义|strict mode violation|匹配到 \d+ 个/i.test(reason) ? 'ambiguous'
       : /超时|timeout|timed out|未等到/i.test(reason) ? 'timeout'
-        : /未找到|找不到|未匹配到页面行|not found/i.test(reason) ? 'missing' : undefined
+        : /未找到|找不到|未匹配到页面行|已确认的点击目标发生变化|not found/i.test(reason) ? 'missing' : undefined
     if (failure === undefined || recoveredSteps.has(step)) throw error
     recoveredSteps.add(step)
     const label = step > 0 ? `页面步骤 ${step}` : node.type === 'wait' ? '等待节点' : NODE_CATALOG[node.type].title
@@ -609,13 +610,12 @@ async function liveStep(
       operationSignal?.removeEventListener('abort', abort)
     }
   }
-  const withPageRecovery = async (selector: string, target: 'visible' | 'hidden' | 'click', work: () => Promise<PreparedPageClick | void>, step = 0): Promise<PreparedPageClick | void> => {
+  const waitWithRecovery = async (selector: string, target: 'visible' | 'hidden', work: () => Promise<void>, step = 0): Promise<void> => {
     operationSignal?.throwIfAborted()
     const pageUrl = recoveryEnabled ? driver.currentUrl?.() ?? '' : ''
     try { return await work() }
     catch (error) {
-      const recovered = await recoverFailure(selector, target, error, pageUrl, step)
-      return typeof recovered === 'function' ? recovered : undefined
+      await recoverFailure(selector, target, error, pageUrl, step)
     }
   }
   const readWithRecovery = async <T>(selector: string, target: 'read' | 'list', read: (selector: string) => Promise<T>, step = 0): Promise<T> => {
@@ -1160,7 +1160,7 @@ async function liveStep(
       for (const [stepIndex, step] of config.steps.entries()) {
         iteration?.signal.throwIfAborted()
         if (recoveryEnabled) operationSignal?.throwIfAborted()
-        const waitForVisible = (ms: number, selector: string) => withPageRecovery(selector, 'visible', () => driver.waitFor(ms, selector), stepIndex + 1)
+        const waitForVisible = (ms: number, selector: string) => waitWithRecovery(selector, 'visible', () => driver.waitFor(ms, selector), stepIndex + 1)
         trace(`页面步骤 ${stepIndex + 1}/${config.steps.length} 开始：${step.type}`)
         try {
           const previousStep = config.steps[stepIndex - 1]
@@ -1207,21 +1207,41 @@ async function liveStep(
                 await driver.waitUntilEnabled(target, node.execution.timeoutMs)
                 trace('目标已可点击')
               }
-              let click: PreparedPageClick = () => driver.click(target, node.execution.timeoutMs, locator => trace(`实际定位：${locator}`))
-              if (recoveryEnabled && driver.preparePageClick) {
-                const prepared = await withPageRecovery(target, 'click', async () => {
-                  await waitUntilEnabled()
-                  return driver.preparePageClick!(target, node.execution.timeoutMs, operationSignal)
-                }, stepIndex + 1)
-                if (!prepared) throw new Error('AI 修正未能确认点击目标')
+              let currentClickDispatched = false
+              const beforeDispatch = (): void => {
                 operationSignal?.throwIfAborted()
-                click = prepared
-              } else await waitUntilEnabled()
-              operationSignal?.throwIfAborted()
-              trace(`定位并点击目标：${displaySelector(target)}`)
-              dispatchedAction = true
-              markRecoveryMutation()
-              await click(operationSignal)
+                currentClickDispatched = true
+                dispatchedAction = true
+                markRecoveryMutation()
+              }
+              const runPreparedClick = async (click: PreparedPageClick): Promise<void> => {
+                try { await click(beforeDispatch, operationSignal) }
+                catch (error) {
+                  if (currentClickDispatched) trace('点击已发出，跳过 AI 点击修正以避免重复操作')
+                  throw error
+                }
+              }
+              if (recoveryEnabled && driver.preparePageClick) {
+                operationSignal?.throwIfAborted()
+                const pageUrl = driver.currentUrl?.() ?? ''
+                try {
+                  await waitUntilEnabled()
+                  const prepared = await driver.preparePageClick(target, node.execution.timeoutMs, operationSignal)
+                  trace(`核对点击目标：${displaySelector(target)}`)
+                  await runPreparedClick(prepared)
+                } catch (error) {
+                  if (currentClickDispatched) throw error
+                  const recovered = await recoverFailure(target, 'click', error, pageUrl, stepIndex + 1)
+                  if (typeof recovered !== 'function') throw new Error('AI 修正未能确认点击目标')
+                  trace('使用 AI 修正后的定位进行点击')
+                  await runPreparedClick(recovered)
+                }
+              } else {
+                await waitUntilEnabled()
+                trace(`定位并点击目标：${displaySelector(target)}`)
+                beforeDispatch()
+                await driver.click(target, node.execution.timeoutMs, locator => trace(`实际定位：${locator}`))
+              }
               trace('点击动作完成')
             }
             if (nextStep?.type === 'click' && isPickedDropdownOption(selectorText(nextStep.selector))) {
@@ -1240,7 +1260,7 @@ async function liveStep(
               const loadingSelector = String(resolveExpression(selectorText(step.loadingSelector ?? ''), context)).trim()
               trace('正在检查点击后的加载状态')
               let detected = true
-              await withPageRecovery(loadingSelector, 'hidden', async () => {
+              await waitWithRecovery(loadingSelector, 'hidden', async () => {
                 detected = await driver.waitForLoading!(loadingSelector, node.execution.timeoutMs)
               }, stepIndex + 1)
               trace(detected ? `点击后检测到加载状态并已等待完成${loadingSelector ? `：${loadingSelector}` : ''}` : '点击后未检测到加载遮罩，继续执行')
@@ -1325,7 +1345,7 @@ async function liveStep(
         return { message: `已等待 ${config.ms}ms` }
       }
       const target = requireText(selector, '等待元素选择器')
-      await withPageRecovery(target, mode, () => driver.waitForCondition?.(config.ms, target, mode) ?? driver.waitFor(config.ms, target, mode))
+      await waitWithRecovery(target, mode, () => driver.waitForCondition?.(config.ms, target, mode) ?? driver.waitFor(config.ms, target, mode))
       return { message: `元素已${mode === 'visible' ? '出现' : '消失'}：${displaySelector(selector)}（等待 ${Date.now() - startedAt}ms）` }
     }, configuredTimeout, allowRetry && !recoveryEnabled)
   }

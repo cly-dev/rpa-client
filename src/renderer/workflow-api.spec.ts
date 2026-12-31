@@ -1,7 +1,7 @@
 import { createNode } from '@graph/mutate.ts'
 import type { WorkflowGraph } from '@graph/types.ts'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { archiveWorkflow, clearWorkflowApiCache, linkScheduleExecution, listScheduleOccurrences, listSchedules, listWorkflows, loadSubflowBundle, loadServiceLlmConfigs, listWorkflowRevisions, moveWorkflow } from './workflow-api.ts'
+import { archiveWorkflow, claimSchedule, clearWorkflowApiCache, linkScheduleExecution, listScheduleOccurrences, listSchedules, listWorkflows, loadSubflowBundle, loadServiceLlmConfigs, listWorkflowRevisions, moveWorkflow } from './workflow-api.ts'
 
 afterEach(() => { clearWorkflowApiCache(); vi.unstubAllGlobals() })
 beforeEach(() => {
@@ -165,4 +165,36 @@ it('loads nested published revisions and rejects cyclic subflow calls', async ()
   clearWorkflowApiCache()
   graphs.set('child', cyclicChild)
   await expect(loadSubflowBundle('http://service.test', root)).rejects.toThrow('检测到子流程循环调用：parent → child → parent')
+})
+
+it('renews auth and retries a scheduled claim once with the same request after a 401', async () => {
+  const original = JSON.parse(localStorage.getItem('rpa:pms-auth-session')!)
+  const renewed = { ...original, token: 'renewed.jwt.signature' }
+  const ensureServiceSession = vi.fn()
+    .mockResolvedValueOnce({ status: 'authenticated', session: original })
+    .mockResolvedValueOnce({ status: 'authenticated', session: renewed })
+  vi.stubGlobal('window', { studio: { ensureServiceSession }, dispatchEvent: vi.fn() })
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ code: 40100, message: '登录已失效' }) })
+    .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ code: 0, data: { claimed: true } }) })
+  vi.stubGlobal('fetch', fetcher)
+
+  await expect(claimSchedule('http://service.test', 'schedule-1', 'device-1', '2026-12-30T12:00:00.000Z')).resolves.toEqual({ claimed: true })
+  expect(ensureServiceSession.mock.calls).toEqual([[undefined], [original.token]])
+  const [[firstUrl, first], [secondUrl, second]] = fetcher.mock.calls
+  expect(secondUrl).toBe(firstUrl)
+  expect(second.body).toBe(first.body)
+  expect(second.headers.Authorization).toBe('Bearer renewed.jwt.signature')
+  expect(window.dispatchEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'rpa:auth-renewed' }))
+})
+
+it('keeps the scheduler session when the auth service is temporarily unavailable', async () => {
+  const ensureServiceSession = vi.fn().mockResolvedValue({ status: 'unavailable', message: '连接超时' })
+  vi.stubGlobal('window', { studio: { ensureServiceSession }, dispatchEvent: vi.fn() })
+  const fetcher = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  await expect(listSchedules('http://service.test')).rejects.toThrow('连接超时')
+  expect(fetcher).not.toHaveBeenCalled()
+  expect(localStorage.getItem('rpa:pms-auth-session')).not.toBeNull()
+  expect(window.dispatchEvent).not.toHaveBeenCalled()
 })

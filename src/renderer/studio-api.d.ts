@@ -1,12 +1,16 @@
 import type { ApprovalPrompt, WorkflowGraph } from '@graph/types.ts'
 import type { DryRunState } from '@runner/dry-run.ts'
 import type { ClientScheduleRule } from '../main/schedule-clock.ts'
+import type { AuthSessionResult } from '../shared/service-auth.ts'
 import type { RecordedPageEvent } from '@runner/recording.ts'
 
 interface StudioApi {
   previewTimeoutScreenshot(name: string): Promise<string>
+  loginService(username: string, password: string): Promise<AuthSessionResult>
+  ensureServiceSession(rejectedToken?: string): Promise<AuthSessionResult>
+  logoutService(): Promise<void>
   setServiceToken(token?: string): Promise<{ ok: true }>
-  onAuthExpired(callback: (token: string) => void): () => void
+  onAuthExpired(callback: (token?: string) => void): () => void
   getDeviceInfo(): Promise<{ deviceId: string; deviceName: string; clientVersion: string }>
   checkBrowserReadiness(): Promise<{ available: boolean; message: string }>
   runWorkflow(graph: WorkflowGraph, options?: { runId?: string; executionId?: string; inputs?: Readonly<Record<string, import('@graph/types.ts').JsonValue>>; variables?: Readonly<Record<string, import('@graph/types.ts').JsonValue>>; outputs?: Readonly<Record<string, Readonly<Record<string, import('@graph/types.ts').JsonValue>>>>; headless?: boolean; subflows?: readonly WorkflowGraph[]; reuseCurrentPage?: boolean; requireCurrentPage?: boolean; stopAfterNodeId?: string; openDebugBrowserOnPageActionFailure?: boolean; resumeApproval?: { reviewResult?: import('../graph/approval-review.ts').ApprovalReviewResult; nodeId: string; decision: 'approved' | 'rejected' | 'timeout'; comment: string; approverId?: string; approverName: string; decidedAt: string } }): Promise<DryRunState>

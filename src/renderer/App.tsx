@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Studio } from './studio/Studio.tsx'
 import { SchedulerHost } from './studio/SchedulerHost.tsx'
 import { ApprovalContinuationHost } from './studio/ApprovalContinuationHost.tsx'
-import { AUTH_EXPIRED_EVENT, AuthRequestError, clearAuthSession, currentAuthUser, expireAuthSession, loginWithPms, logoutAuthSession, saveAuthSession, storedAuthSession, type AuthSession } from './auth.ts'
+import { AUTH_EXPIRED_EVENT, AUTH_RENEWED_EVENT, AuthRequestError, authSessionRevision, ensureAuthSession, expireAuthSession, loginWithPms, logout as endAuthSession, saveAuthSession, storedAuthSession, type AuthSession } from './auth.ts'
 import { checkServiceReadiness, type ServiceReadiness } from './startup-check.ts'
 import { clearRememberedExecutionInputs } from './studio/execution-input-memory.ts'
 import { clearWorkflowApiCache } from './workflow-api.ts'
@@ -20,7 +20,8 @@ async function checkBrowserWithTimeout(): Promise<BrowserStatus> {
 
 export function App(): ReactNode {
   const [session, setSession] = useState<AuthSession | undefined>(storedAuthSession)
-  const [verifiedToken, setVerifiedToken] = useState<string>()
+  const [verified, setVerified] = useState(false)
+  const [restored, setRestored] = useState(false)
   const [service, setService] = useState<ServiceReadiness>()
   const [browser, setBrowser] = useState<BrowserStatus>()
   const [refreshing, setRefreshing] = useState(false)
@@ -66,47 +67,71 @@ export function App(): ReactNode {
       clearRememberedExecutionInputs()
       clearWorkflowApiCache()
       void window.studio?.setServiceToken(undefined).catch(() => undefined)
-      setSession(undefined); setVerifiedToken(undefined); setError('登录已失效，请重新登录')
+      setSession(undefined)
+      setVerified(false)
+      setRestored(true)
+      setError('登录已失效，请重新登录')
+    }
+    const renewed = (event: Event): void => {
+      setSession((event as CustomEvent<AuthSession>).detail)
+      setVerified(true)
     }
     window.addEventListener(AUTH_EXPIRED_EVENT, expired)
-    const stopMainListener = window.studio?.onAuthExpired(token => { expireAuthSession(token) })
-    return () => { window.removeEventListener(AUTH_EXPIRED_EVENT, expired); stopMainListener?.() }
+    window.addEventListener(AUTH_RENEWED_EVENT, renewed)
+    const stopMainListener = window.studio?.onAuthExpired(token => {
+      // A run using a previous JWT can finish after the background renewal.
+      expireAuthSession(token)
+    })
+    return () => {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, expired)
+      window.removeEventListener(AUTH_RENEWED_EVENT, renewed)
+      stopMainListener?.()
+    }
   }, [])
 
   useEffect(() => {
-    if (!session || service?.kind !== 'ready') {
-      setChecking(false)
-      if (service?.kind !== 'ready') setVerifiedToken(undefined)
-      return
-    }
+    if (service?.kind !== 'ready' || restored) return
     let active = true
-    setChecking(true)
-    setError('')
-    void currentAuthUser(session.token).then(async user => {
-      if (!active) return
-      await window.studio?.setServiceToken(session.token)
-      if (!active) return
-      setSession(current => current?.token === session.token ? { ...current, user } : current)
-      setVerifiedToken(session.token)
-      setChecking(false)
-    }).catch(reason => {
-      if (!active) return
-      setChecking(false)
-      if (reason instanceof AuthRequestError && reason.invalidSession) {
-        clearRememberedExecutionInputs()
-        clearWorkflowApiCache()
-        clearAuthSession()
-        void window.studio?.setServiceToken(undefined).catch(() => undefined)
-        setSession(undefined)
-        setVerifiedToken(undefined)
-        setError(reason.message || '登录已失效，请重新登录')
-      } else {
-        setVerifiedToken(undefined)
-        setError(reason instanceof Error ? reason.message : '认证服务暂不可用，请稍后重试')
-      }
-    })
-    return () => { active = false }
-  }, [session?.token, service?.kind, authAttempt])
+    const restore = async (): Promise<void> => {
+      const revision = authSessionRevision()
+      setChecking(true)
+      setError('')
+      try {
+        const next = await ensureAuthSession({ verifyLegacy: true })
+        if (active && revision === authSessionRevision()) {
+          setSession(next)
+          setVerified(Boolean(next))
+          setRestored(true)
+        }
+      } catch (reason) {
+        if (!active || revision !== authSessionRevision()) return
+        if (reason instanceof AuthRequestError && reason.invalidSession) expireAuthSession()
+        else setError(reason instanceof Error ? reason.message : '认证服务暂不可用，请稍后重试')
+      } finally { if (active) setChecking(false) }
+    }
+    void restore()
+    window.addEventListener('online', restore)
+    const retry = window.setInterval(() => { void restore() }, 30_000)
+    return () => {
+      active = false
+      window.removeEventListener('online', restore)
+      window.clearInterval(retry)
+    }
+  }, [service?.kind, authAttempt, restored])
+
+  useEffect(() => {
+    if (!service || service.kind === 'ready') return
+    const timer = window.setInterval(() => { void recheckEnvironment() }, 30_000)
+    return () => window.clearInterval(timer)
+  }, [service?.kind, recheckEnvironment])
+
+  useEffect(() => {
+    if (!verified) return
+    const renew = (): void => { void ensureAuthSession().catch(() => undefined) }
+    const timer = window.setInterval(renew, 15_000)
+    window.addEventListener('online', renew)
+    return () => { window.clearInterval(timer); window.removeEventListener('online', renew) }
+  }, [verified])
 
   const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
@@ -115,10 +140,10 @@ export function App(): ReactNode {
     setError('')
     try {
       const next = await loginWithPms(username.trim(), password)
-      await window.studio?.setServiceToken(next.token)
       saveAuthSession(next)
       setPassword('')
-      setVerifiedToken(next.token)
+      setVerified(true)
+      setRestored(true)
       setSession(next)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '登录失败')
@@ -127,21 +152,25 @@ export function App(): ReactNode {
   const logout = (): void => {
     clearRememberedExecutionInputs()
     clearWorkflowApiCache()
-    if (session) void logoutAuthSession(session.token).catch(() => undefined)
-    void window.studio?.setServiceToken(undefined).catch(() => undefined)
-    clearAuthSession()
+    const signingOut = endAuthSession()
+    const revision = authSessionRevision()
+    void signingOut.catch(() => {
+      if (revision === authSessionRevision()) setError('撤销登录会话时遇到问题，请检查服务连接')
+    })
     setSession(undefined)
-    setVerifiedToken(undefined)
+    setVerified(false)
+    setRestored(true)
+    setError('')
   }
 
   if (!service) return <main className="auth-screen"><div className="auth-card"><h1>正在检查运行环境…</h1><p>正在确认服务端与浏览器组件是否就绪。</p></div></main>
-  if (service.kind !== 'ready') return <main className="auth-screen"><div className="auth-card">
+  if (service.kind !== 'ready' && !verified) return <main className="auth-screen"><div className="auth-card">
     <span className="auth-eyebrow">RPA STUDIO · 环境检查</span>
     <h1>{service.kind === 'incompatible' ? '服务版本不兼容' : '暂时无法连接服务端'}</h1>
     <p role="alert">{service.message}</p>
     <div className="auth-actions"><button type="button" disabled={refreshing} onClick={() => { void recheckEnvironment() }}>{refreshing ? '正在检测…' : '重新检测'}</button>{session ? <button type="button" className="auth-secondary" onClick={logout}>退出登录</button> : null}</div>
   </div></main>
-  if (session && verifiedToken !== session.token) return <main className="auth-screen"><div className="auth-card">
+  if (!restored && !verified) return <main className="auth-screen"><div className="auth-card">
     <h1>{checking || !error ? '正在验证登录状态…' : '暂时无法验证登录状态'}</h1>
     {error ? <p role="alert">{error}</p> : <p>请稍候，正在确认当前账号是否可用。</p>}
     {!checking && error ? <div className="auth-actions"><button type="button" disabled={refreshing} onClick={() => { setAuthAttempt(value => value + 1); void recheckEnvironment() }}>重试</button><button type="button" className="auth-secondary" onClick={logout}>退出登录</button></div> : null}
